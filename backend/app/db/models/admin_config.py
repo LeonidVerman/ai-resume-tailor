@@ -16,8 +16,23 @@ class AdminConfig(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
 
+    # OpenAI model per task.  All four are editable on the admin page; the
+    # code defaults only seed a fresh database.
+    # Resume/cover-letter tailoring and the cached candidate prompt.
     simple_model: Mapped[str] = mapped_column(
-        String(128), nullable=False, default="gpt-5.2"
+        String(128), nullable=False, default="gpt-6.1-terra"
+    )
+    # Benchmark judge (default for POST /admin/benchmark-runs).
+    assess_model: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="gpt-5.2", server_default="gpt-5.2"
+    )
+    # Resume section classification + its repair pass (upload path).
+    classification_model: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="gpt-6-luna", server_default="gpt-6-luna"
+    )
+    # Candidate profile autofill draft from an uploaded resume.
+    autofill_model: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="gpt-6.1-terra", server_default="gpt-6.1-terra"
     )
 
     # Number of free generation credits granted to newly registered users.
@@ -50,6 +65,7 @@ class AdminConfig(Base, TimestampMixin):
 
     def __repr__(self) -> str:
         return (
-            f"<AdminConfig simple={self.simple_model!r} "
+            f"<AdminConfig simple={self.simple_model!r} assess={self.assess_model!r} "
+            f"classification={self.classification_model!r} autofill={self.autofill_model!r} "
             f"initial_credits={self.initial_credits!r}>"
         )
