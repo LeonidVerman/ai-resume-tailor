@@ -56,6 +56,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from backend.app.clients.openai_client import make_openai_client_from_settings
+from backend.app.db.repositories.admin_config_repository import AdminConfigRepository
 from backend.app.db.repositories.structured_resume_repository import StructuredResumeRepository
 
 logger = logging.getLogger(__name__)
@@ -477,7 +478,7 @@ class ResumeClassificationService:
             result = client.complete_json(
                 messages=[{"role": "user", "content": full_prompt}],
                 json_schema=repair_schema,
-                model="gpt-4o-mini",
+                model=AdminConfigRepository(self._db).get().classification_model,
                 temperature=0.1,
                 max_tokens=8192,
             )
@@ -566,7 +567,7 @@ class ResumeClassificationService:
         result = client.complete_json(
             messages=[{"role": "user", "content": full_prompt}],
             json_schema=schema,
-            model="gpt-4o-mini",
+            model=AdminConfigRepository(self._db).get().classification_model,
             temperature=0.1,
             max_tokens=8192,
         )

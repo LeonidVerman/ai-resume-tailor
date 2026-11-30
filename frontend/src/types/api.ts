@@ -493,7 +493,10 @@ export interface EvaluationResponse {
 // ── Admin ─────────────────────────────────────────────────────────────────
 
 export interface GenerationConfigResponse {
-  simple_model: string;
+  simple_model: string;          // resume/cover-letter tailoring + candidate prompt
+  assess_model: string;          // benchmark judge default
+  classification_model: string;  // resume section classification + repair
+  autofill_model: string;        // profile autofill draft
   available_models: string[];
 }
 
@@ -507,8 +510,11 @@ export interface SignupCreditPolicyRequest {
 
 export interface GenerationConfigRequest {
   // All fields optional — only the provided ones are updated (single-row
-  // admin config upsert shared by the generation model and guest controls).
+  // admin config upsert shared by the per-task models and guest controls).
   simple_model?: string;
+  assess_model?: string;
+  classification_model?: string;
+  autofill_model?: string;
   guest_enabled?: boolean;
   guest_daily_global_cap?: number;
   guest_concurrent_cap?: number;

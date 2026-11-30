@@ -31,8 +31,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Regex reused from existing generator logic (llm.py _max_tokens_kwargs)
+# Regexes mirrored from the generator (llm.py _max_tokens_kwargs / temperature_kwargs)
 _USES_MAX_COMPLETION_TOKENS = re.compile(r"^(o\d|gpt-[5-9])", re.IGNORECASE)
+# o-series and GPT-6 models accept only the default temperature (400 otherwise).
+_FIXED_TEMPERATURE = re.compile(r"^(o\d|gpt-6)", re.IGNORECASE)
+
+_DEFAULT_MODEL = "gpt-6-luna"
 
 
 # ── Result types ───────────────────────────────────────────────────────────
@@ -68,7 +72,7 @@ class OpenAIClient:
         Model used when callers do not specify one.
     """
 
-    def __init__(self, api_key: str = "", default_model: str = "gpt-4o") -> None:
+    def __init__(self, api_key: str = "", default_model: str = _DEFAULT_MODEL) -> None:
         self._api_key = api_key or None   # None → SDK reads env var
         self._default_model = default_model
         self._client: Any = None          # lazy; created on first use
@@ -100,6 +104,13 @@ class OpenAIClient:
             else "max_tokens"
         )
         return {key: max_tokens}
+
+    @staticmethod
+    def _temperature_kwargs(model: str, temperature: float | None) -> dict:
+        """Drop the temperature kwarg for models that reject non-default values."""
+        if temperature is None or _FIXED_TEMPERATURE.match(model):
+            return {}
+        return {"temperature": temperature}
 
     @staticmethod
     def _extract_usage(response: Any) -> TokenUsage:
@@ -145,7 +156,7 @@ class OpenAIClient:
         call_kwargs: dict[str, Any] = {
             "model": resolved_model,
             "messages": messages,
-            "temperature": temperature,
+            **self._temperature_kwargs(resolved_model, temperature),
             **self._max_tokens_kwargs(resolved_model, max_tokens),
         }
         if response_format is not None:
@@ -204,11 +215,15 @@ class OpenAIClient:
         Rough cost estimate based on known public pricing (USD).
         Returns 0.0 for unknown models — do not rely on for billing.
         """
-        # Prices per 1K tokens (input, output) as of 2026-Q1
+        # Prices per 1K tokens (input, output) as of 2026-11-29
         _PRICING: dict[str, tuple[float, float]] = {
-            "gpt-4o":       (0.0025, 0.01),
-            "gpt-4o-mini":  (0.00015, 0.0006),
-            "gpt-4-turbo":  (0.01, 0.03),
+            "gpt-6.2-sol":   (0.002, 0.010),
+            "gpt-6.1-terra": (0.001, 0.005),
+            "gpt-6-luna":    (0.0001, 0.0005),
+            "gpt-5.2":       (0.00175, 0.014),
+            "gpt-4o":        (0.0025, 0.01),
+            "gpt-4o-mini":   (0.00015, 0.0006),
+            "gpt-4-turbo":   (0.01, 0.03),
         }
         # Normalize model key (strip date suffixes like -2024-08-06)
         base = model.split("-20")[0].split("-20")[0]
@@ -221,7 +236,7 @@ class OpenAIClient:
 
 # ── Factory ────────────────────────────────────────────────────────────────
 
-def make_openai_client(api_key: str = "", default_model: str = "gpt-4o") -> OpenAIClient:
+def make_openai_client(api_key: str = "", default_model: str = _DEFAULT_MODEL) -> OpenAIClient:
     """Create an OpenAIClient from explicit parameters."""
     return OpenAIClient(api_key=api_key, default_model=default_model)
 
@@ -232,5 +247,5 @@ def make_openai_client_from_settings() -> OpenAIClient:
     settings = get_settings()
     return OpenAIClient(
         api_key=settings.openai_api_key,
-        default_model="gpt-4o",
+        default_model=_DEFAULT_MODEL,
     )

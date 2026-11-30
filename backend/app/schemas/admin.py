@@ -8,15 +8,27 @@ from datetime import datetime
 
 from backend.app.schemas.common import APIModel
 
-# Curated list of OpenAI models available for generation.
+# Curated list of OpenAI models offered in the admin model selectors
+# (checked 2026-11-29; prices USD per 1M input/output tokens).
 AVAILABLE_MODELS: list[str] = [
-    "gpt-5.2",
-    "gpt-5.1",
-    "gpt-4.1",
-    "gpt-4o",
-    "gpt-4o-mini",
-    "gpt-4.1-mini",
+    "gpt-6.2-sol",      # 2 / 10   — OpenAI's recommended everyday default
+    "gpt-6.1-terra",    # 1 / 5
+    "gpt-6-luna",       # 0.10 / 0.50 — cheap tier for classification/extraction
+    "gpt-5.2",          # 1.75 / 14 — previous default and current benchmark judge
+    "gpt-5.1",          # retires 2027-04-01
+    "gpt-4.1",          # dated snapshots retire 2027-01-14
+    "gpt-4o",           # dated snapshots retire 2027-01-14
+    "gpt-4o-mini",      # dated snapshots retire 2027-01-14
+    "gpt-4.1-mini",     # dated snapshots retire 2027-01-14
 ]
+
+# admin_config columns that hold an OpenAI model name.
+MODEL_CONFIG_FIELDS: tuple[str, ...] = (
+    "simple_model",
+    "assess_model",
+    "classification_model",
+    "autofill_model",
+)
 
 
 class SignupCreditPolicyResponse(APIModel):
@@ -37,6 +49,9 @@ class GenerationConfigRequest(APIModel):
     stays a single-row upsert.
     """
     simple_model: str | None = None
+    assess_model: str | None = None
+    classification_model: str | None = None
+    autofill_model: str | None = None
     guest_enabled: bool | None = None
     guest_daily_global_cap: int | None = None
     guest_concurrent_cap: int | None = None
@@ -47,6 +62,9 @@ class GenerationConfigRequest(APIModel):
 class GenerationConfigResponse(APIModel):
     """GET /admin/generation-config response."""
     simple_model: str
+    assess_model: str
+    classification_model: str
+    autofill_model: str
     available_models: list[str]
 
 
@@ -106,7 +124,7 @@ class GuestMetricsResponse(APIModel):
 class BenchmarkStartRequest(APIModel):
     """POST /admin/benchmark-runs request body."""
     client_id: str
-    assess_model: str = "gpt-5.2"
+    assess_model: str | None = None   # defaults to admin_config.assess_model
     generation_mode: str = "conservative"
 
 

@@ -41,8 +41,11 @@ export default function AdminPage() {
   const [signupPolicySaved, setSignupPolicySaved] = useState(false);
   const [signupPolicyError, setSignupPolicyError] = useState<string | null>(null);
 
-  // Generation config state
-  const [simpleModel, setSimpleModel] = useState("gpt-5.2");
+  // Generation config state (per-task OpenAI models)
+  const [simpleModel, setSimpleModel] = useState("gpt-6.1-terra");
+  const [assessModel, setAssessModel] = useState("gpt-5.2");
+  const [classificationModel, setClassificationModel] = useState("gpt-6-luna");
+  const [autofillModel, setAutofillModel] = useState("gpt-6.1-terra");
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -160,11 +163,15 @@ export default function AdminPage() {
       .getGenerationConfig()
       .then((cfg) => {
         setSimpleModel(cfg.simple_model);
+        setAssessModel(cfg.assess_model);
+        setClassificationModel(cfg.classification_model);
+        setAutofillModel(cfg.autofill_model);
+        setBenchAssessModel(cfg.assess_model);
         setAvailableModels(cfg.available_models);
       })
       .catch(() => {
         // Use defaults on error; don't block the page
-        setAvailableModels(["gpt-5.2", "gpt-5.1", "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"]);
+        setAvailableModels(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.2", "gpt-5.1", "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"]);
       })
       .finally(() => setLoadingConfig(false));
 
@@ -207,7 +214,13 @@ export default function AdminPage() {
     setConfigError(null);
     setConfigSaved(false);
     try {
-      await admin.saveGenerationConfig({ simple_model: simpleModel });
+      await admin.saveGenerationConfig({
+        simple_model: simpleModel,
+        assess_model: assessModel,
+        classification_model: classificationModel,
+        autofill_model: autofillModel,
+      });
+      setBenchAssessModel(assessModel);
       setConfigSaved(true);
       setTimeout(() => setConfigSaved(false), 3000);
     } catch (e) {
@@ -424,7 +437,7 @@ export default function AdminPage() {
 
   const modelOptions = availableModels.length > 0
     ? availableModels
-    : ["gpt-5.2", "gpt-5.1", "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"];
+    : ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.2", "gpt-5.1", "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"];
 
   return (
     <AppShell>
@@ -471,7 +484,8 @@ export default function AdminPage() {
             Generation configuration
           </h2>
           <p className="text-sm text-gray-500 mt-0.5">
-            Select the OpenAI model used for single-pass resume tailoring.
+            Select the OpenAI model used for each LLM task. GPT-6 models run at their
+            default temperature; the cheap tier (luna) suits classification and extraction.
           </p>
         </CardHeader>
         <CardBody>
@@ -481,8 +495,30 @@ export default function AdminPage() {
             <form onSubmit={handleSaveConfig} className="space-y-5">
               <ModelSelect
                 label="Generation model"
+                hint="Resume and cover-letter tailoring, plus the cached candidate prompt."
                 value={simpleModel}
                 onChange={setSimpleModel}
+                options={modelOptions}
+              />
+              <ModelSelect
+                label="Judge model"
+                hint="Default assessor for benchmark runs. Keep it fixed to compare generation models."
+                value={assessModel}
+                onChange={setAssessModel}
+                options={modelOptions}
+              />
+              <ModelSelect
+                label="Classification model"
+                hint="Resume section classification and its repair pass on upload."
+                value={classificationModel}
+                onChange={setClassificationModel}
+                options={modelOptions}
+              />
+              <ModelSelect
+                label="Autofill model"
+                hint="Candidate profile draft generated from an uploaded resume."
+                value={autofillModel}
+                onChange={setAutofillModel}
                 options={modelOptions}
               />
 
@@ -795,7 +831,7 @@ export default function AdminPage() {
                 disabled={hasActiveBenchmark}
                 className="text-xs border border-gray-300 rounded-md px-2 py-1 bg-white text-gray-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
               >
-                {(availableModels.length > 0 ? availableModels : ["gpt-4o", "gpt-4.1", "gpt-5.2"]).map((m) => (
+                {modelOptions.map((m) => (
                   <option key={m} value={m}>{m}</option>
                 ))}
               </select>
@@ -1230,12 +1266,14 @@ function BenchmarkDetailModal({
 
 function ModelSelect({
   label,
+  hint,
   value,
   onChange,
   options,
   disabled,
 }: {
   label: string;
+  hint?: string;
   value: string;
   onChange: (v: string) => void;
   options: string[];
@@ -1265,6 +1303,7 @@ function ModelSelect({
           </option>
         ))}
       </select>
+      {hint && <p className="mt-1 text-xs text-gray-500">{hint}</p>}
     </div>
   );
 }
