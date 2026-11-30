@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from tailor.config import ASSESS_MODEL, ASSESS_TEMPERATURE, COVER_TEMPLATE, RESUME_TEMPLATE
-from tailor.core_generation.llm import get_client, tailor_documents
+from tailor.core_generation.llm import get_client, tailor_documents, temperature_kwargs
 from tailor.debug import save_debug_data
 from tailor.docx.template_fill import read_docx
 from tailor.job import JobData
@@ -170,9 +170,9 @@ def _call_assess_llm(
 
     response = client.chat.completions.create(
         model=model,
-        temperature=temperature,
         max_completion_tokens=max_tokens,
         messages=messages,
+        **temperature_kwargs(model, temperature),
     )
     raw = _strip_code_fence(response.choices[0].message.content or "")
 
@@ -181,8 +181,8 @@ def _call_assess_llm(
     except json.JSONDecodeError:
         repair_resp = client.chat.completions.create(
             model=model,
-            temperature=0.0,
             max_completion_tokens=max_tokens,
+            **temperature_kwargs(model, 0.0),
             messages=messages + [
                 {"role": "assistant", "content": raw},
                 {"role": "user", "content": "Return valid JSON only. No extra text or markdown."},
