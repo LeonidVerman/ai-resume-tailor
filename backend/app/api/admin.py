@@ -46,6 +46,7 @@ from backend.app.db.repositories.structured_resume_repository import StructuredR
 from backend.app.db.repositories.tailored_document_repository import TailoredDocumentRepository
 from backend.app.schemas.admin import (
     AVAILABLE_MODELS,
+    MODEL_CONFIG_FIELDS,
     AdminActionResponse,
     BenchmarkRunDetail,
     BenchmarkRunSummary,
@@ -160,6 +161,9 @@ def get_generation_config(_admin: AdminDep, db: DbDep):
     cfg = AdminConfigRepository(db).get()
     return GenerationConfigResponse(
         simple_model=cfg.simple_model,
+        assess_model=cfg.assess_model,
+        classification_model=cfg.classification_model,
+        autofill_model=cfg.autofill_model,
         available_models=AVAILABLE_MODELS,
     )
 
@@ -170,12 +174,17 @@ def save_generation_config(
 ):
     """Persist admin configuration — only the provided fields are updated.
 
-    Accepts the generation model plus the guest generation controls
+    Accepts the per-task OpenAI models plus the guest generation controls
     (kill switch and caps, issue #155).
     """
     updates = request.model_dump(exclude_none=True)
     if not updates:
         raise HTTPException(status_code=422, detail="No configuration fields provided.")
+    for field in MODEL_CONFIG_FIELDS:
+        if field in updates:
+            updates[field] = updates[field].strip()
+            if not updates[field]:
+                raise HTTPException(status_code=422, detail=f"{field} must not be empty.")
     for field in (
         "guest_daily_global_cap",
         "guest_concurrent_cap",

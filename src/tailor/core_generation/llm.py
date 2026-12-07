@@ -10,6 +10,7 @@ from typing import Any
 from openai import OpenAI
 
 from tailor.config import (
+    METADATA_MODEL,
     SIMPLE_MODEL,
     SIMPLE_TEMPERATURE,
 )
@@ -100,11 +101,12 @@ def tailor_documents(
     messages.append({"role": "user", "content": task})
 
     response_format = {"type": "json_object"}
+    temperature = temperature_kwargs(SIMPLE_MODEL, SIMPLE_TEMPERATURE)
     response = get_client().chat.completions.create(
         model=SIMPLE_MODEL,
         messages=messages,
-        temperature=SIMPLE_TEMPERATURE,
         response_format=response_format,
+        **temperature,
     )
 
     raw = json.loads(response.choices[0].message.content)
@@ -116,7 +118,7 @@ def tailor_documents(
     check_cover_letter_structure(result.cover_letter)
 
     llm_request = _build_llm_request_record(
-        messages, SIMPLE_MODEL, SIMPLE_TEMPERATURE, response_format=response_format,
+        messages, SIMPLE_MODEL, temperature.get("temperature"), response_format=response_format,
     )
     return result, llm_request
 
@@ -130,10 +132,10 @@ def extract_metadata_ai(job_text: str) -> dict:
     prompt = _load_prompt("extract_metadata", job_text=job_text)
 
     response = get_client().chat.completions.create(
-        model="gpt-4o-mini",
+        model=METADATA_MODEL,
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
         response_format={"type": "json_object"},
+        **temperature_kwargs(METADATA_MODEL, 0.2),
     )
 
     return json.loads(response.choices[0].message.content)
@@ -155,6 +157,18 @@ def _extract_usage(response: Any) -> dict:
 
 _USES_MAX_COMPLETION_TOKENS_RE = re.compile(r"^(o\d|gpt-[5-9])", re.IGNORECASE)
 
+# Reasoning models (o-series) and the GPT-6 family reject any temperature
+# other than the default (verified 2026-11-29: gpt-6.2-sol, gpt-6.1-terra and
+# gpt-6-luna return 400 "Only the default (1) value is supported").
+_FIXED_TEMPERATURE_RE = re.compile(r"^(o\d|gpt-6)", re.IGNORECASE)
+
+
+def temperature_kwargs(model: str, temperature: float | None) -> dict:
+    """Return ``{"temperature": t}`` or ``{}`` for models that reject it."""
+    if temperature is None or _FIXED_TEMPERATURE_RE.match(model):
+        return {}
+    return {"temperature": temperature}
+
 
 def _max_tokens_kwargs(model: str, max_tokens: int | None) -> dict:
     """Return the correct token-limit kwarg for the given model."""
@@ -167,7 +181,7 @@ def _max_tokens_kwargs(model: str, max_tokens: int | None) -> dict:
 def _build_llm_request_record(
     messages: list,
     model: str,
-    temperature: float,
+    temperature: float | None,
     max_tokens: int | None = None,
     response_format: dict | None = None,
 ) -> dict:

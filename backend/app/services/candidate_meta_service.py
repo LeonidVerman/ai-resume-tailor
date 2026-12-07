@@ -70,6 +70,7 @@ def _call_meta_llm(meta_prompt: str, profile_json: str, model: str) -> str:
 
     client = _llm.get_client()
     kwargs = _llm._max_tokens_kwargs(model, None)
+    kwargs.update(_llm.temperature_kwargs(model, 0.3))
 
     response = client.chat.completions.create(
         model=model,
@@ -77,7 +78,6 @@ def _call_meta_llm(meta_prompt: str, profile_json: str, model: str) -> str:
             {"role": "system", "content": meta_prompt},
             {"role": "user", "content": f"CANDIDATE_PROFILE:\n{profile_json}"},
         ],
-        temperature=0.3,
         **kwargs,
     )
     content = response.choices[0].message.content

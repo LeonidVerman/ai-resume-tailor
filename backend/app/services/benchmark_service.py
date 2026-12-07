@@ -503,6 +503,7 @@ class BenchmarkService:
 
         # Read current admin generation config
         cfg = AdminConfigRepository(db).get()
+        assess_model = assess_model or cfg.assess_model
 
         # Create benchmark run record
         run = repo.create(

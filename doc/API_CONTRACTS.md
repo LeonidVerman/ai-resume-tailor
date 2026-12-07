@@ -302,10 +302,14 @@ Requires `status='succeeded'` on the run.
 Return aggregate counts across all users.
 
 ### GET /admin/generation-config
-Return persisted generation config (model, etc.).
+Return persisted generation config: `simple_model` (tailoring + candidate prompt),
+`assess_model` (benchmark judge default), `classification_model` (resume section
+classification + repair), `autofill_model` (profile autofill) and `available_models`.
 
 ### PUT /admin/generation-config
-Update generation config. Body: `{ "simple_model": "..." }`.
+Update generation config. All fields optional; only provided ones are updated.
+Body: `{ "simple_model", "assess_model", "classification_model", "autofill_model", "guest_*" }`.
+Model fields must be non-empty strings (422 otherwise).
 
 ### GET /admin/signup-credit-policy
 Return the initial credits granted to new signups.

@@ -21,6 +21,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.clients.openai_client import make_openai_client_from_settings
+from backend.app.db.repositories.admin_config_repository import AdminConfigRepository
 from backend.app.db.repositories.candidate_profile_resume_draft_repository import (
     CandidateProfileResumeDraftRepository,
 )
@@ -322,7 +323,7 @@ class ProfileAutofillService:
         result = client.complete_json(
             [{"role": "user", "content": prompt}],
             json_schema=_PROFILE_SCHEMA,
-            model="gpt-4o",
+            model=AdminConfigRepository(self._db).get().autofill_model,
             temperature=0.2,
             max_tokens=4096,
         )
