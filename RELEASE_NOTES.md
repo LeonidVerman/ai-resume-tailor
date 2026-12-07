@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.9.0.1.BETA — 2026-12-07
+
+### Bug fixes
+- **#168 Turnstile widget fails to load on /try in production**: the guest page requested the Cloudflare Turnstile script from `/turnstile/api.js`, which returns 404, so real deployments showed "Could not load the verification widget" and guests could never start. The script is now loaded from the documented `/turnstile/v0/api.js` URL (the backend already verified tokens against `/v0/siteverify`). July end-to-end testing used the dev bypass stub, which never loads the real script, so this was only caught after the 0.9.BETA deploy.
+
+---
+
 ## 0.9.BETA — 2026-12-07
 
 ### New features

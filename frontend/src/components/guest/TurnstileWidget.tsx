@@ -27,7 +27,7 @@ declare global {
 
 const SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 const SCRIPT_SRC =
-  "https://challenges.cloudflare.com/turnstile/api.js?render=explicit";
+  "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 // Explicit local-testing bypass: renders the stub even in production
 // builds.  Never set this in a real deployment.
 const DEV_BYPASS = process.env.NEXT_PUBLIC_TURNSTILE_DEV_BYPASS === "1";
