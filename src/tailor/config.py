@@ -22,8 +22,14 @@ COVER_TEMPLATE = str(TEMPLATES_DIR / "Leonid_Verman_Cover_Letter_Template.docx")
 DOCKER_IMAGE_DEFAULT = "minidocks/libreoffice"
 
 # --- Generation model ---
-SIMPLE_MODEL: str = os.environ.get("SIMPLE_MODEL", "gpt-5.2")
+# CLI defaults only — the SaaS backend reads these from admin_config instead.
+# GPT-6 models accept only the default temperature; the call sites drop the
+# temperature kwarg for them (see tailor.core_generation.llm.temperature_kwargs).
+SIMPLE_MODEL: str = os.environ.get("SIMPLE_MODEL", "gpt-6.1-terra")
 SIMPLE_TEMPERATURE: float = float(os.environ.get("SIMPLE_TEMPERATURE", "0.3"))
+
+# --- Job metadata extraction (CLI `extract_metadata_ai` only) ---
+METADATA_MODEL: str = os.environ.get("METADATA_MODEL", "gpt-6-luna")
 
 # --- Assessment mode ---
 ASSESS_MODEL: str = os.environ.get("ASSESS_MODEL", "gpt-4o-mini")

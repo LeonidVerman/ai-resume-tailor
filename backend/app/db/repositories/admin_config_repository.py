@@ -10,7 +10,10 @@ from backend.app.db.models.admin_config import AdminConfig
 
 
 _DEFAULTS = {
-    "simple_model": "gpt-5.2",
+    "simple_model": "gpt-6.1-terra",
+    "assess_model": "gpt-5.2",
+    "classification_model": "gpt-6-luna",
+    "autofill_model": "gpt-6.1-terra",
     "initial_credits": 3,
 }
 
