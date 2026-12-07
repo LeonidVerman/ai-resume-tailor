@@ -1,5 +1,13 @@
 # Release Notes
 
+## 0.9.BETA — 2026-12-07
+
+### New features
+- **#155 Allow guest resume generation**: a public `/try` flow lets visitors generate one tailored resume and cover letter without an account. The visitor passes Cloudflare Turnstile (verified server-side), accepts the legal documents, uploads a resume and pastes a job description; the result is a preview plus PDF downloads only. Guests are Supabase anonymous users with an atomic entitlement reservation, a signed device cookie and daily IP hashing; the admin page gets a kill switch, global daily and concurrency caps, a per-IP daily limit, a retention period and a funnel/abuse metrics panel. Registering afterwards claims the guest content into the new account (used credits are carried over); unclaimed content is purged by a scheduled cleanup, and guests can delete their files immediately.
+- **#164 Switch to new GPT models**: generation moves to the GPT-6 family (code defaults: generation and profile autofill `gpt-6.1-terra`, classification and repair `gpt-6-luna`; the benchmark judge stays `gpt-5.2` so scores remain comparable). Every LLM task's model — generation, judge, classification, autofill — is now configurable on the admin page and stored in `admin_config` (migration `p9q0r1s2t3u4`). GPT-6 models reject non-default temperature, so all OpenAI calls now drop the temperature kwarg for those models. The CLI gets a `METADATA_MODEL` setting and the cost table knows GPT-6 prices.
+
+---
+
 ## 0.8.9.2.BETA — 2026-08-01
 
 ### Bug fixes

@@ -2,7 +2,7 @@
 
 AI-powered resume tailoring tool — generates tailored resumes and cover letters for specific job descriptions using a two-phase LLM pipeline.
 
-**Version 0.8.9.2.BETA** — SaaS PDF-path layout fixes: stored-IR geometry round-trip, stale section leftovers, download-fallback converter (#158); run-data archive includes the original resume template (#159)
+**Version 0.9.BETA** — guest (no-account) resume generation via the public `/try` flow with Turnstile, caps, claim-on-register and retention cleanup (#155); GPT-6 model upgrade with every LLM task's model configurable on the admin page (#164)
 
 ---
 
