@@ -50,6 +50,7 @@ from backend.app.schemas.admin import (
     AdminActionResponse,
     BenchmarkRunDetail,
     BenchmarkRunSummary,
+    BenchmarkSkippedPosition,
     BenchmarkPositionSummary,
     BenchmarkStartRequest,
     GenerationConfigRequest,
@@ -441,6 +442,8 @@ def _benchmark_run_to_summary(run) -> BenchmarkRunSummary:
         completed_positions=run.completed_positions,
         integrated_score=_f(run.integrated_score),
         generation_mode=run.generation_mode,
+        simple_model=run.simple_model,
+        assess_model=run.assess_model,
         created_at=run.created_at,
         started_at=run.started_at,
         completed_at=run.completed_at,
@@ -473,6 +476,10 @@ def _benchmark_run_to_detail(run, positions) -> BenchmarkRunDetail:
         started_at=run.started_at,
         completed_at=run.completed_at,
         positions=[_benchmark_position_to_schema(p) for p in positions],
+        skipped=[
+            BenchmarkSkippedPosition(**s)
+            for s in ((run.report_json or {}).get("skipped") or [])
+        ],
     )
 
 

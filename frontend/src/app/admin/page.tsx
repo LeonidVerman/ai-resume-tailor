@@ -921,6 +921,8 @@ export default function AdminPage() {
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Client</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Status</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Mode</th>
+                    <th className="text-left px-4 py-2 font-medium text-gray-600">Generation</th>
+                    <th className="text-left px-4 py-2 font-medium text-gray-600">Judge</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Started</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Completed</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Positions</th>
@@ -939,6 +941,8 @@ export default function AdminPage() {
                       <td className="px-4 py-2">
                         <BenchmarkModeBadge mode={r.generation_mode} />
                       </td>
+                      <td className="px-4 py-2 font-mono text-xs text-gray-600 whitespace-nowrap">{r.simple_model ?? "—"}</td>
+                      <td className="px-4 py-2 font-mono text-xs text-gray-600 whitespace-nowrap">{r.assess_model ?? "—"}</td>
                       <td className="px-4 py-2 text-xs text-gray-600">
                         {r.started_at ? formatDateTime(r.started_at) : "—"}
                       </td>
@@ -946,9 +950,9 @@ export default function AdminPage() {
                         {r.completed_at ? formatDateTime(r.completed_at) : "—"}
                       </td>
                       <td className="px-4 py-2 text-xs text-gray-600">
-                        {r.status === "running" || r.status === "queued"
-                          ? `${r.completed_positions} / ${r.positions_count ?? "?"}`
-                          : r.positions_count ?? "—"}
+                        {r.positions_count == null
+                          ? "—"
+                          : `${r.completed_positions} / ${r.positions_count}`}
                       </td>
                       <td className="px-4 py-2">
                         {r.integrated_score != null ? (
@@ -1178,9 +1182,21 @@ function BenchmarkDetailModal({
             <div><span className="text-gray-500">ID:</span> <code className="text-xs">{run.id}</code></div>
             <div><span className="text-gray-500">Client:</span> <code className="text-xs">{run.client_id}</code></div>
             <div><span className="text-gray-500">Status:</span> <BenchmarkStatusBadge status={run.status} /></div>
-            {run.simple_model && <div><span className="text-gray-500">Model:</span> {run.simple_model}</div>}
+            <div><span className="text-gray-500">Generation:</span> {run.simple_model ?? "—"}</div>
+            <div><span className="text-gray-500">Judge:</span> {run.assess_model ?? "—"}</div>
             <div><span className="text-gray-500">Positions:</span> {run.completed_positions} / {run.positions_count ?? "?"}</div>
           </div>
+
+          {run.skipped && run.skipped.length > 0 && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800 space-y-1">
+              <div><strong>Skipped positions ({run.skipped.length}):</strong></div>
+              {run.skipped.map((s) => (
+                <div key={s.position_url} className="text-xs break-all">
+                  <span className="font-mono">{s.position_url}</span> — {s.stage} failed: {s.error}
+                </div>
+              ))}
+            </div>
+          )}
 
           {run.error_message && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">

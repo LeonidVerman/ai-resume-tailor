@@ -352,13 +352,13 @@ Download the run pack ZIP for a single generation run (`run-data-{run_id}.zip`).
 Each run pack contains up to 8 files: the debug JSON (`FirstName_LastName-Company-Role-{run_id}-yyyyMMdd-HHmmss.json`), the resume and cover letter in pdf/docx/txt, and the original uploaded resume template (`{CandidateName}_Resume_Template.pdf|docx`). Missing files are skipped silently.
 
 ### GET /admin/benchmark-runs
-List recent benchmark runs.
+List recent benchmark runs. Each row includes `generation_mode`, `simple_model` (generation model) and `assess_model` (judge model) as recorded when the run started, so runs can be compared per model.
 
 ### POST /admin/benchmark-runs
-Start a new benchmark run.
+Start a new benchmark run against the fixed position set in `benchmark/positions.txt`. Entries are stored job-description JSON files under `benchmark/positions/` (relative to the positions file) or, optionally, http(s) URLs scraped at run time. Returns 503 if the positions file is missing or empty, or if a referenced position file does not exist.
 
 ### GET /admin/benchmark-runs/{run_id}
-Return full benchmark run detail.
+Return full benchmark run detail, including `skipped`: positions that could not be scored, each with `position_url`, `stage` (`load` | `scrape` | `tailoring` | `assess`) and `error`. A run in which no position was scored is stored as `failed` with the skip summary in `error_message`.
 
 ### GET /admin/benchmark-runs/{run_id}/download
 Download the benchmark report as a ZIP archive.
