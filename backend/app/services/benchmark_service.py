@@ -12,6 +12,8 @@ Key differences from CLI benchmark:
   - Persists progress and results to DB
   - Writes reports to reports/benchmark/<timestamp>/ instead of reports/<timestamp>/
   - Thread count = min(positions_count, MAX_WORKERS_CAP)
+  - Positions are stored job-description JSON files under benchmark/positions/
+    (URLs are still accepted and scraped at run time)
 """
 
 from __future__ import annotations
@@ -74,6 +76,51 @@ def _summarize_skips(skipped: list[dict], total: int) -> str:
     return f"{len(skipped)} of {total} positions skipped ({', '.join(parts)}); first error: {first}"
 
 
+# ---------------------------------------------------------------------------
+# Position loading: stored job-description files (preferred) or URLs
+# ---------------------------------------------------------------------------
+
+_POSITION_FILE_REQUIRED = ("company", "job_title", "description")
+
+
+def _is_url(ref: str) -> bool:
+    return ref.lower().startswith(("http://", "https://"))
+
+
+def _resolve_position_file(ref: str, positions_dir: Path | None) -> Path:
+    """Resolve a non-URL positions.txt entry relative to the positions file."""
+    path = Path(ref)
+    if not path.is_absolute() and positions_dir is not None:
+        path = positions_dir / path
+    return path
+
+
+def _load_position(ref: str, positions_dir: Path | None = None):
+    """Return a ``JobData`` for one positions.txt entry.
+
+    URLs are scraped; anything else is a JSON file with ``company``,
+    ``job_title`` and ``description`` (plus optional ``source_url``).
+    """
+    from tailor.job import JobData
+
+    if _is_url(ref):
+        from tailor.job.scrape import scrape_job_url
+
+        return scrape_job_url(ref)
+
+    path = _resolve_position_file(ref, positions_dir)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    missing = [k for k in _POSITION_FILE_REQUIRED if not str(data.get(k) or "").strip()]
+    if missing:
+        raise ValueError(f"Position file {path} is missing fields: {', '.join(missing)}")
+    return JobData(
+        company=data["company"].strip(),
+        job_title=data["job_title"].strip(),
+        description=data["description"],
+        source_url=data.get("source_url") or None,
+    )
+
+
 def _web_tailor_position(
     job: Any,
     resume_template: str,
@@ -111,8 +158,9 @@ def _web_process_one_position(
     print_lock: threading.Lock,
     progress_callback,
     generation_mode: str | None = None,
+    positions_dir: Path | None = None,
 ) -> dict | None:
-    """Scrape → tailor (Web profile) → assess one position URL.
+    """Load (file) or scrape (URL) → tailor (Web profile) → assess one position.
 
     Returns an entry dict compatible with assess.py report format, or a
     ``_skip_entry`` marker (``{"skipped": True, ...}``) when the position
@@ -127,7 +175,6 @@ def _web_process_one_position(
         _call_assess_llm,
         validate_assessment_response,
     )
-    from tailor.job.scrape import scrape_job_url
 
     def _print(*args: Any) -> None:
         with print_lock:
@@ -139,12 +186,13 @@ def _web_process_one_position(
 
     _print("[%d/%d] %s", idx, total, url)
 
+    load_stage = "scrape" if _is_url(url) else "load"
     try:
-        job = scrape_job_url(url)
+        job = _load_position(url, positions_dir)
     except Exception as exc:
-        _warn("[%d] Skipping — scrape failed: %s", idx, exc)
+        _warn("[%d] Skipping — %s failed: %s", idx, load_stage, exc)
         progress_callback()
-        return _skip_entry(url, "scrape", exc)
+        return _skip_entry(url, load_stage, exc)
 
     _print("[%d] Company: %s | Role: %s", idx, job.company, job.job_title)
 
@@ -338,6 +386,7 @@ def _execute_benchmark(
 
         # Resolve generation_mode from parameter (passed at enqueue time) or run record
         effective_generation_mode = generation_mode or run.generation_mode or "conservative"
+        positions_dir = Path(positions_file).resolve().parent
 
         # Run benchmark with model override
         with _override_simple_model(simple_model):
@@ -352,6 +401,7 @@ def _execute_benchmark(
                         raw_dir, weights, print_lock,
                         _progress_callback,
                         effective_generation_mode,
+                        positions_dir,
                     )
                     for i, url in enumerate(urls, 1)
                 ]
@@ -532,6 +582,15 @@ class BenchmarkService:
             raise HTTPException(
                 status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"Positions file is empty: {positions_file}",
+            )
+        missing = [
+            ref for ref in urls
+            if not _is_url(ref) and not _resolve_position_file(ref, pos_path.resolve().parent).is_file()
+        ]
+        if missing:
+            raise HTTPException(
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Position files not found: {', '.join(missing)}",
             )
 
         # Read current admin generation config
