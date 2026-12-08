@@ -228,8 +228,13 @@ def forgot_password(request: ForgotPasswordRequest, settings: SettingsDep):
         make_supabase_client_from_settings().reset_password_request(
             request.email, redirect_url
         )
-    except Exception:
-        pass  # Always return 204 — don't reveal whether the email exists
+    except Exception as exc:
+        # Always return 204 — don't reveal whether the email exists — but
+        # keep the failure visible in the server log (SMTP errors, rate
+        # limits, misconfiguration all surface here as Supabase exceptions).
+        logger.warning(
+            "Password reset email failed email=%s error=%s", request.email, exc
+        )
     logger.info("Password reset requested email=%s", request.email)
 
 
