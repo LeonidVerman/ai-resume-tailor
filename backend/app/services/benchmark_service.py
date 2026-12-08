@@ -59,6 +59,21 @@ _SCORE_KEY_TO_COL: dict[str, str] = {
 # _override_simple_model() in generation_service.py patches the right globals)
 # ---------------------------------------------------------------------------
 
+def _skip_entry(url: str, stage: str, exc: Exception) -> dict:
+    """Marker returned by the worker when a position is skipped (#177)."""
+    return {"skipped": True, "position_url": url, "stage": stage, "error": str(exc)[:500]}
+
+
+def _summarize_skips(skipped: list[dict], total: int) -> str:
+    """One-line summary of why positions were skipped, grouped by stage."""
+    by_stage: dict[str, int] = {}
+    for s in skipped:
+        by_stage[s["stage"]] = by_stage.get(s["stage"], 0) + 1
+    parts = [f"{n} x {stage} failed" for stage, n in sorted(by_stage.items())]
+    first = skipped[0]["error"] if skipped else ""
+    return f"{len(skipped)} of {total} positions skipped ({', '.join(parts)}); first error: {first}"
+
+
 def _web_tailor_position(
     job: Any,
     resume_template: str,
@@ -99,7 +114,9 @@ def _web_process_one_position(
 ) -> dict | None:
     """Scrape → tailor (Web profile) → assess one position URL.
 
-    Returns an entry dict compatible with assess.py report format, or None on failure.
+    Returns an entry dict compatible with assess.py report format, or a
+    ``_skip_entry`` marker (``{"skipped": True, ...}``) when the position
+    could not be scraped, tailored or assessed.
     Calls progress_callback() after each position completes (success or skip).
     """
     from tailor.assess import (
@@ -116,14 +133,18 @@ def _web_process_one_position(
         with print_lock:
             logger.info(*args)
 
+    def _warn(*args: Any) -> None:
+        with print_lock:
+            logger.warning(*args)
+
     _print("[%d/%d] %s", idx, total, url)
 
     try:
         job = scrape_job_url(url)
     except Exception as exc:
-        _print("[%d] Skipping — scrape failed: %s", idx, exc)
+        _warn("[%d] Skipping — scrape failed: %s", idx, exc)
         progress_callback()
-        return None
+        return _skip_entry(url, "scrape", exc)
 
     _print("[%d] Company: %s | Role: %s", idx, job.company, job.job_title)
 
@@ -135,9 +156,9 @@ def _web_process_one_position(
             generation_mode=generation_mode,
         )
     except Exception as exc:
-        _print("[%d] Skipping — tailoring failed: %s", idx, exc)
+        _warn("[%d] Skipping — tailoring failed: %s", idx, exc)
         progress_callback()
-        return None
+        return _skip_entry(url, "tailoring", exc)
 
     cache_key = _position_cache_key(
         url,
@@ -152,9 +173,9 @@ def _web_process_one_position(
     try:
         raw_assessment = _call_assess_llm(assessment_input, assess_model, assess_temperature)
     except Exception as exc:
-        _print("[%d] Skipping — assess LLM failed: %s", idx, exc)
+        _warn("[%d] Skipping — assess LLM failed: %s", idx, exc)
         progress_callback()
-        return None
+        return _skip_entry(url, "assess", exc)
 
     raw_path = _save_raw(raw_dir, cache_key, raw_assessment)
 
@@ -334,11 +355,22 @@ def _execute_benchmark(
                     )
                     for i, url in enumerate(urls, 1)
                 ]
-                position_entries: list[dict] = [
-                    entry
-                    for future in futures
-                    if (entry := future.result()) is not None
-                ]
+                results = [future.result() for future in futures]
+        position_entries: list[dict] = [
+            r for r in results if r is not None and not r.get("skipped")
+        ]
+        skipped: list[dict] = [
+            {k: r[k] for k in ("position_url", "stage", "error")}
+            for r in results if r is not None and r.get("skipped")
+        ]
+
+        # A run that scored nothing is a failure, not a 0.00 result (#177).
+        if not position_entries:
+            raise RuntimeError(
+                "No positions were scored. " + _summarize_skips(skipped, len(urls))
+            )
+        if skipped:
+            logger.warning("Benchmark run %s: %s", run.id, _summarize_skips(skipped, len(urls)))
 
         # Aggregate results
         agg = _aggregate(position_entries, weights)
@@ -351,6 +383,7 @@ def _execute_benchmark(
             "calibrate_data": False,
             "positions_count": len(position_entries),
             "positions": position_entries,
+            "skipped": skipped,
             "category_averages": agg["category_averages"],
             "integrated_score": agg["integrated_score"],
             "weights": weights,
