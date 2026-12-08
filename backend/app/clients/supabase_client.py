@@ -66,8 +66,17 @@ class SupabaseClientWrapper:
         """Return the public (anon) Supabase client."""
         if self._client is None:
             self._require_config()
-            from supabase import create_client
-            self._client = create_client(self._url, self._anon_key)
+            from supabase import ClientOptions, create_client
+            # Force the implicit auth flow.  supabase-py >= 2.3x defaults to
+            # PKCE, which makes recovery/magic-link redirects carry
+            # ``?code=`` instead of ``#access_token=...``.  The PKCE code
+            # verifier only exists in this process, so the frontend could
+            # never exchange that code; the reset page reads the fragment.
+            self._client = create_client(
+                self._url,
+                self._anon_key,
+                options=ClientOptions(flow_type="implicit"),
+            )
         return self._client
 
     def _get_admin_client(self):

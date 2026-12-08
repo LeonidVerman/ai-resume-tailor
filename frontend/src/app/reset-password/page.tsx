@@ -20,6 +20,10 @@ export default function ResetPasswordPage() {
 
   // Supabase appends the recovery token in the URL fragment:
   //   /reset-password#access_token=...&type=recovery
+  // Expired or already-used links arrive as:
+  //   /reset-password#error=access_denied&error_code=otp_expired&error_description=...
+  // A PKCE-flow link arrives as /reset-password?code=... which this page
+  // cannot exchange (the verifier lives on the backend) — see #171.
   useEffect(() => {
     const hash = window.location.hash.slice(1); // strip leading '#'
     const params = new URLSearchParams(hash);
@@ -27,7 +31,17 @@ export default function ResetPasswordPage() {
     const type = params.get("type");
 
     if (!token) {
-      setTokenError("No reset token found. Please request a new password-reset link.");
+      const errorDescription = params.get("error_description");
+      const code = new URLSearchParams(window.location.search).get("code");
+      if (errorDescription) {
+        setTokenError(`${errorDescription}. Please request a new password-reset link.`);
+      } else if (code) {
+        setTokenError(
+          "This reset link uses a format the app cannot process. Please request a new password-reset link."
+        );
+      } else {
+        setTokenError("No reset token found. Please request a new password-reset link.");
+      }
       return;
     }
     if (type !== "recovery") {

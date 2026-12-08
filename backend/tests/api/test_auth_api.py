@@ -180,3 +180,47 @@ class TestRefreshGrantsCreditsOnFirstRefresh:
 
         assert resp.status_code == 200
         mock_grant.assert_not_called()
+
+
+# ── Forgot password ────────────────────────────────────────────────────────
+
+class TestForgotPassword:
+    """
+    /forgot-password must always answer 204 (no user enumeration) but a
+    Supabase failure must be visible in the log (#171).
+    """
+
+    def _run(self, anon_client, side_effect=None):
+        app.dependency_overrides[get_settings] = _settings_stub
+        try:
+            with patch(_SUPA) as mock_factory:
+                mock_supabase = MagicMock()
+                mock_supabase.reset_password_request.side_effect = side_effect
+                mock_factory.return_value = mock_supabase
+                resp = anon_client.post(
+                    f"{API}/forgot-password",
+                    json={"email": "someone@example.com",
+                          "redirect_to": "https://app.example/reset-password"},
+                )
+            return resp, mock_supabase
+        finally:
+            app.dependency_overrides.pop(get_settings, None)
+
+    def test_success_returns_204_and_passes_redirect(self, anon_client):
+        resp, supa = self._run(anon_client)
+        assert resp.status_code == 204
+        supa.reset_password_request.assert_called_once_with(
+            "someone@example.com", "https://app.example/reset-password"
+        )
+
+    def test_supabase_failure_still_204_but_logged(self, anon_client, caplog):
+        with caplog.at_level("WARNING", logger="backend.app.api.auth"):
+            resp, _ = self._run(
+                anon_client, side_effect=RuntimeError("Error sending recovery email")
+            )
+        assert resp.status_code == 204
+        assert any(
+            "Password reset email failed" in r.getMessage()
+            and "Error sending recovery email" in r.getMessage()
+            for r in caplog.records
+        )
