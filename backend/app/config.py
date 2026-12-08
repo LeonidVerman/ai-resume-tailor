@@ -6,9 +6,29 @@ All settings have safe defaults so the backend starts locally without setup.
 """
 
 import json
+import re
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Root pyproject.toml: bumped by the release procedure (#110) and copied into
+# the backend Docker image at /app/pyproject.toml.
+_ROOT_PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+
+
+def _project_version(path: Path = _ROOT_PYPROJECT, default: str = "dev") -> str:
+    """Return the ``version`` from the root pyproject.toml, or ``default``.
+
+    Read from the file rather than ``importlib.metadata`` because pip
+    normalises our ``0.9.0.2.BETA`` style versions to ``0.9.0.2b0``.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return default
+    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    return match.group(1) if match else default
 
 
 class Settings(BaseSettings):
@@ -21,7 +41,8 @@ class Settings(BaseSettings):
 
     # ── App ───────────────────────────────────────────────────────────────
     app_env: str = "development"
-    app_version: str = "dev"
+    # Defaults to the release version; APP_VERSION in the environment overrides.
+    app_version: str = _project_version()
     build_date: str = ""  # Injected at deploy time, e.g. BUILD_DATE=2026-06-27
     secret_key: str = "changeme"
     # Stored as a raw string; use .cors_origins for the parsed list.
