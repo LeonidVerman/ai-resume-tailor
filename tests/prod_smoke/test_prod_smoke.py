@@ -23,7 +23,7 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from conftest import (  # tests/prod_smoke/conftest.py
+from smoke_helpers import (
     BASE_URL,
     CANDIDATE_NAME,
     CANDIDATE_SURNAME,
