@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.9.0.2.BETA — 2026-12-08
+
+### Bug fixes
+- **#171 Password-reset link lands with `?code=` and the reset page rejects it**: the unpinned `supabase>=2.0` dependency now resolves to 2.34.1, whose client defaults to the PKCE auth flow, so Supabase recovery redirects carried `?code=` instead of the `#access_token=...&type=recovery` fragment the reset page reads (and the PKCE verifier only exists in the backend process, so the code could never be exchanged). The public Supabase client is now created with `flow_type="implicit"`. The forgot-password endpoint still answers 204 on any Supabase failure but logs it at WARNING instead of swallowing it silently, and the reset page shows Supabase's `error_description` for expired links and a specific hint for `?code=` links.
+
+---
+
 ## 0.9.0.1.BETA — 2026-12-07
 
 ### Bug fixes
