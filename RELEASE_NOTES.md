@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.9.0.4.BETA — 2026-12-08
+
+### New features
+- **#178 Backend support for an automated production smoke test**: groundwork for a browser test that will run the main scenarios against production after each release. A Turnstile token equal to the new `SMOKE_TEST_SECRET` setting passes the server-side check without calling Cloudflare, so the test can start the guest `/try` flow; every other guest limit (kill switch, IP, device, daily and concurrency caps) still applies. A new `DELETE /api/v1/smoke/account` endpoint, guarded by the `X-Smoke-Secret` header, deletes the test account (stored files, content rows, the user row and the Supabase auth user) so the same email address can register again on the next run. The account is named only by the `SMOKE_TEST_EMAIL` setting, never by the request, admin accounts and Stripe customers are refused, and the endpoint answers 404 when either setting is empty.
+
+---
+
 ## 0.9.0.3.BETA — 2026-12-08
 
 ### Bug fixes
