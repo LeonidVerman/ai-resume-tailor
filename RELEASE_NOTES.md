@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.9.0.3.BETA — 2026-12-08
+
+### Bug fixes
+- **#174 Admin page shows "CVRocket dev" in production instead of the release version**: the backend's `app_version` setting defaulted to `dev` and `APP_VERSION` is not set on Render, so the admin badge and `/health` reported `dev`. The setting now defaults to the `version` in the root `pyproject.toml` (bumped by the release procedure and already copied into the backend image); `APP_VERSION` still overrides it. Read from the file rather than package metadata because pip normalises `0.9.0.3.BETA` to `0.9.0.3b0`.
+
+---
+
 ## 0.9.0.2.BETA — 2026-12-08
 
 ### Bug fixes
