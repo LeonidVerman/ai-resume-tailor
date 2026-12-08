@@ -137,9 +137,18 @@ class BenchmarkRunSummary(APIModel):
     completed_positions: int
     integrated_score: float | None
     generation_mode: str | None = None
+    simple_model: str | None = None   # generation model used for the run
+    assess_model: str | None = None   # judge model used for the run
     created_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+
+
+class BenchmarkSkippedPosition(APIModel):
+    """A position the benchmark could not score (scrape/tailoring/assess failed)."""
+    position_url: str
+    stage: str
+    error: str
 
 
 class BenchmarkPositionSummary(APIModel):
@@ -169,10 +178,9 @@ class BenchmarkRunDetail(BenchmarkRunSummary):
     constraint_compliance_score: float | None
     cover_letter_effectiveness_score: float | None
     overall_readiness_score: float | None
-    simple_model: str | None
-    assess_model: str | None
     error_message: str | None
     report_dir: str | None
     weights_json: dict | None
     positions: list[BenchmarkPositionSummary]
-    # generation_mode inherited from BenchmarkRunSummary
+    skipped: list[BenchmarkSkippedPosition] = []
+    # generation_mode, simple_model, assess_model inherited from BenchmarkRunSummary
