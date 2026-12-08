@@ -17,6 +17,7 @@ Registered routers
 - billing           /billing
 - webhooks          /webhooks
 - admin             /admin
+- smoke             /smoke
 """
 
 from fastapi import APIRouter
@@ -34,6 +35,7 @@ from backend.app.api import (
     legal,
     metrics,
     resume,
+    smoke,
     webhooks,
 )
 
@@ -52,3 +54,4 @@ api_router.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"]
 api_router.include_router(legal.router, prefix="/legal", tags=["legal"])
 api_router.include_router(guest.router, prefix="/guest", tags=["guest"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
+api_router.include_router(smoke.router, prefix="/smoke", tags=["smoke"])

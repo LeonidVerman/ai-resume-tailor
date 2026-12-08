@@ -92,7 +92,14 @@ def verify_turnstile(token: str, remote_ip: str, settings: Settings) -> None:
     """Server-side Turnstile verification.  Raises 403 on failure.
 
     An empty ``turnstile_secret`` skips verification in development only.
+    A token equal to ``smoke_test_secret`` (when configured) is accepted
+    without calling Cloudflare — used by the production smoke test.
     """
+    if settings.smoke_test_secret and hmac.compare_digest(
+        token.encode("utf-8"), settings.smoke_test_secret.encode("utf-8")
+    ):
+        logger.warning("Turnstile check passed with the smoke-test token ip=%s", remote_ip)
+        return
     if not settings.turnstile_secret:
         if settings.app_env == "development":
             logger.warning("Turnstile secret not set — skipping check (development)")

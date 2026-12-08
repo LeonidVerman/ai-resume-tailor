@@ -74,6 +74,16 @@ class Settings(BaseSettings):
     # for signing guest device tokens.  Falls back to secret_key if empty.
     guest_hash_secret: str = ""
 
+    # ── Production smoke test ─────────────────────────────────────────────
+    # Shared secret for the automated production smoke test.  When set:
+    #   - a Turnstile token equal to this value passes verification
+    #     (all other guest abuse controls still apply);
+    #   - DELETE /smoke/account with X-Smoke-Secret: <value> deletes the
+    #     single account named by smoke_test_email, and nothing else.
+    # Leave both empty to disable (the endpoint then answers 404).
+    smoke_test_secret: str = ""
+    smoke_test_email: str = ""
+
     # ── Object storage ────────────────────────────────────────────────────
     storage_type: str = "local"          # "s3" | "local"
     storage_local_path: str = "storage"  # root dir for local backend

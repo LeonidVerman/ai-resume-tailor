@@ -169,6 +169,17 @@ class SupabaseClientWrapper:
             return None
         return {"id": response.user.id, "email": response.user.email}
 
+    def delete_user(self, user_id: str) -> None:
+        """Delete a Supabase Auth user by UUID (admin only).
+
+        A user that no longer exists is treated as already deleted.
+        """
+        try:
+            self._get_admin_client().auth.admin.delete_user(user_id)
+        except Exception as exc:
+            if "not found" not in str(exc).lower():
+                raise
+
     # ── Raw client access ──────────────────────────────────────────────────
 
     @property
