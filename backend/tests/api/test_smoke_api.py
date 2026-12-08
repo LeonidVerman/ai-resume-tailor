@@ -36,9 +36,17 @@ def _settings(**overrides) -> Settings:
 
 
 class _FakeSupabase:
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, orphan_id=None):
         self.deleted = []
         self._fail = fail
+        self._orphan_id = orphan_id
+        self.looked_up = []
+
+    def find_user_id_by_email(self, email):
+        if self._fail:
+            raise RuntimeError("supabase down")
+        self.looked_up.append(email)
+        return self._orphan_id
 
     def delete_user(self, user_id):
         if self._fail:
@@ -128,6 +136,29 @@ class TestSmokeAccountDelete:
         assert r.status_code == 200 and r.json() == {"deleted": False}
         assert db.get(User, other.id) is not None
         assert fake_supabase.deleted == []
+
+    def test_supabase_only_account_deleted(self, smoke_client, db, monkeypatch):
+        """Registered but never logged in: no local row, Supabase user exists."""
+        import backend.app.clients.supabase_client as sc
+
+        fake = _FakeSupabase(orphan_id="sb-orphan-id")
+        monkeypatch.setattr(sc, "make_supabase_client_from_settings", lambda: fake)
+        other = _make_user(db, "real-user@example.com")
+        r = smoke_client.delete(URL, headers={"X-Smoke-Secret": SECRET})
+        assert r.status_code == 200 and r.json() == {"deleted": True}
+        assert fake.looked_up == [EMAIL]
+        assert fake.deleted == ["sb-orphan-id"]
+        assert db.get(User, other.id) is not None
+
+    def test_supabase_lookup_failure_is_502(self, smoke_client, db, monkeypatch):
+        import backend.app.clients.supabase_client as sc
+
+        monkeypatch.setattr(
+            sc, "make_supabase_client_from_settings",
+            lambda: _FakeSupabase(fail=True),
+        )
+        r = smoke_client.delete(URL, headers={"X-Smoke-Secret": SECRET})
+        assert r.status_code == 502
 
     def test_deletes_only_the_smoke_account(self, smoke_client, db, fake_supabase):
         other = _make_user(db, "real-user@example.com")

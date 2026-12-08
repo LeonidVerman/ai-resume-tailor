@@ -169,6 +169,24 @@ class SupabaseClientWrapper:
             return None
         return {"id": response.user.id, "email": response.user.email}
 
+    def find_user_id_by_email(self, email: str) -> str | None:
+        """Return the Supabase Auth user UUID for an email, or None (admin only).
+
+        The admin API has no lookup by email, so this pages through the user
+        list — intended for rare maintenance calls, not request paths.
+        """
+        admin = self._get_admin_client().auth.admin
+        wanted = email.strip().lower()
+        per_page = 200
+        for page in range(1, 51):
+            users = admin.list_users(page=page, per_page=per_page)
+            for u in users:
+                if (u.email or "").lower() == wanted:
+                    return u.id
+            if len(users) < per_page:
+                break
+        return None
+
     def delete_user(self, user_id: str) -> None:
         """Delete a Supabase Auth user by UUID (admin only).
 
