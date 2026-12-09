@@ -1,5 +1,17 @@
 # Release Notes
 
+## 0.9.0.6.BETA — 2026-12-08
+
+### Bug fixes
+- **#185 Onboarding lets a user finish without contact details, then generation fails**: the profile onboarding wizard had no Email or Phone fields, but generation requires both for the cover letter header, so a user who completed the wizard by hand got "Candidate profile is missing required contact fields" on the first generation. Step 1 of the wizard now requires Email (pre-filled from the account email) and Phone, like the Profile page. Guest generations on `/try`, whose profile is derived from the uploaded resume and cannot be edited, no longer fail on missing contacts; whatever is missing is left out of the cover letter header.
+- **#186 Admin benchmark table overflows its card; Actions column cut off**: after the Generation and Judge columns (#177) the Recent Benchmark Runs table was wider than its card. Started/Completed now show date and time on two short lines, cell padding is tighter, the Client column is truncated with the full id in a tooltip, and headers and actions no longer wrap.
+- **Smoke-test account cleanup** (PR #184): `DELETE /api/v1/smoke/account` also deletes an account that exists only in Supabase Auth (registered but never logged in, for example before email confirmation), which previously blocked re-registration of the test address.
+
+### New features
+- **Production smoke test** (PR #184, follow-up to #178): a Playwright suite in `tests/prod_smoke` drives the real production site: the Turnstile widget loads, guest tryout with PDF downloads, and the registered journey (registration with email confirmation, profile, generation, PDF/DOCX downloads, password reset by email, login). The `Production smoke test` GitHub Actions workflow runs it after a push to `main` once the production backend reports the released version, and on manual dispatch. The suite is skipped unless `SMOKE_TEST_SECRET` and the testmail.app settings are present.
+
+---
+
 ## 0.9.0.5.BETA — 2026-12-08
 
 ### New features
