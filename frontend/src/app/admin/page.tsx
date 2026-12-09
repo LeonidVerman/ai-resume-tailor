@@ -917,51 +917,51 @@ export default function AdminPage() {
               <table className="w-full text-sm">
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Run ID</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Client</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Status</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Mode</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Generation</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Judge</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Started</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Completed</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Positions</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Score</th>
-                    <th className="text-left px-4 py-2 font-medium text-gray-600">Actions</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Run ID</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Client</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Status</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Mode</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Generation</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Judge</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Started</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Completed</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Positions</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Score</th>
+                    <th className="text-left px-3 py-2 font-medium text-gray-600 whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {benchmarkRuns.map((r) => (
                     <tr key={r.id} className="hover:bg-gray-50">
-                      <td className="px-4 py-2 font-mono text-xs text-gray-500 max-w-[120px] truncate">{r.id}</td>
-                      <td className="px-4 py-2 font-mono text-xs text-gray-600 max-w-[120px] truncate">{r.client_id}</td>
-                      <td className="px-4 py-2">
+                      <td className="px-3 py-2 font-mono text-xs text-gray-500 max-w-[120px] truncate">{r.id}</td>
+                      <td className="px-3 py-2 font-mono text-xs text-gray-600 max-w-[90px] truncate" title={r.client_id}>{r.client_id}</td>
+                      <td className="px-3 py-2">
                         <BenchmarkStatusBadge status={r.status} />
                       </td>
-                      <td className="px-4 py-2">
+                      <td className="px-3 py-2">
                         <BenchmarkModeBadge mode={r.generation_mode} />
                       </td>
-                      <td className="px-4 py-2 font-mono text-xs text-gray-600 whitespace-nowrap">{r.simple_model ?? "—"}</td>
-                      <td className="px-4 py-2 font-mono text-xs text-gray-600 whitespace-nowrap">{r.assess_model ?? "—"}</td>
-                      <td className="px-4 py-2 text-xs text-gray-600">
-                        {r.started_at ? formatDateTime(r.started_at) : "—"}
+                      <td className="px-3 py-2 font-mono text-xs text-gray-600 whitespace-nowrap">{r.simple_model ?? "—"}</td>
+                      <td className="px-3 py-2 font-mono text-xs text-gray-600 whitespace-nowrap">{r.assess_model ?? "—"}</td>
+                      <td className="px-3 py-2 text-xs text-gray-600 whitespace-nowrap">
+                        <BenchmarkTimestamp iso={r.started_at} />
                       </td>
-                      <td className="px-4 py-2 text-xs text-gray-600">
-                        {r.completed_at ? formatDateTime(r.completed_at) : "—"}
+                      <td className="px-3 py-2 text-xs text-gray-600 whitespace-nowrap">
+                        <BenchmarkTimestamp iso={r.completed_at} />
                       </td>
-                      <td className="px-4 py-2 text-xs text-gray-600">
+                      <td className="px-3 py-2 text-xs text-gray-600">
                         {r.positions_count == null
                           ? "—"
                           : `${r.completed_positions} / ${r.positions_count}`}
                       </td>
-                      <td className="px-4 py-2">
+                      <td className="px-3 py-2">
                         {r.integrated_score != null ? (
                           <span className={`font-medium ${r.integrated_score >= 7 ? "text-green-700" : r.integrated_score >= 5 ? "text-amber-700" : "text-red-700"}`}>
                             {r.integrated_score.toFixed(2)}
                           </span>
                         ) : "—"}
                       </td>
-                      <td className="px-4 py-2">
+                      <td className="px-3 py-2 whitespace-nowrap">
                         <div className="flex gap-2">
                           <button
                             onClick={() => handleViewBenchmark(r.id)}
@@ -1129,6 +1129,21 @@ function BenchmarkModeBadge({ mode }: { mode: GenerationMode | null }) {
   if (!mode || mode === "conservative") return <span className="text-xs text-gray-400">Conservative</span>;
   if (mode === "normal") return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">Normal</span>;
   return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-700">Aggressive</span>;
+}
+
+/** Date on one line, time on the next — keeps the benchmark table narrow. */
+function BenchmarkTimestamp({ iso }: { iso: string | null | undefined }) {
+  if (!iso) return <>—</>;
+  const d = new Date(iso);
+  return (
+    <>
+      {d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
+      <br />
+      <span className="text-gray-400">
+        {d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}
+      </span>
+    </>
+  );
 }
 
 function BenchmarkStatusBadge({ status }: { status: string }) {
