@@ -166,7 +166,11 @@ def generate(request: GenerationRequest, user: CurrentUserDep, db: DbDep):
         _guest_svc.record_funnel("guest_generation_started", user_id=user.id)
         db.commit()
         try:
-            result = _service(db).generate(user.id, request, billing)
+            # Guests cannot edit their resume-derived profile, so missing
+            # contact details must not block the trial generation (#185).
+            result = _service(db).generate(
+                user.id, request, billing, require_contacts=False
+            )
         except HTTPException:
             _guest_svc.release_generation(user.id)
             db.commit()

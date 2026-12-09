@@ -35,6 +35,7 @@ markers = [
     "scraping: live network scraping tests (deselect with -m 'not scraping')",
     "network: any test requiring outbound network access",
     "integration: tests requiring pre-built rendering artefacts in tmp/artefacts/",
+    "prod_smoke: browser smoke test against production (skipped unless SMOKE_TEST_SECRET is set)",
 ]
 
 [project.scripts]

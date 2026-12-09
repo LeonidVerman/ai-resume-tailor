@@ -153,6 +153,15 @@ export default function ProfileOnboardingPage() {
   const [exampleLoadKey, setExampleLoadKey] = useState(0);
   const [fillModalOpen, setFillModalOpen] = useState(false);
 
+  // Pre-fill the contact email from the account email (still editable).
+  useEffect(() => {
+    const accountEmail = user?.email;
+    if (!accountEmail) return;
+    setDoc(d =>
+      d.contacts.email ? d : { ...d, contacts: { ...d.contacts, email: accountEmail } }
+    );
+  }, [user?.email]);
+
   // ── Save current state to backend ────────────────────────────────────────
 
   async function saveProgress() {
@@ -169,6 +178,8 @@ export default function ProfileOnboardingPage() {
     switch (step) {
       case 1:
         if (!doc.candidate.name.trim()) return "Name is required.";
+        if (!doc.contacts.email.trim()) return "Email is required.";
+        if (!doc.contacts.phone.trim()) return "Phone is required.";
         if (!doc.candidate.headline?.trim()) return "Headline is required.";
         if (!doc.candidate.summary?.trim()) return "Summary is required.";
         break;
@@ -331,6 +342,22 @@ export default function ProfileOnboardingPage() {
                 value={candidate.name}
                 onChange={e => setDoc(d => ({ ...d, candidate: { ...d.candidate, name: e.target.value } }))}
                 placeholder="Jane Smith"
+              />
+            </FieldRow>
+            <FieldRow label="Email" required>
+              <Input
+                type="email"
+                value={doc.contacts.email}
+                onChange={e => setDoc(d => ({ ...d, contacts: { ...d.contacts, email: e.target.value } }))}
+                placeholder="jane@example.com"
+              />
+            </FieldRow>
+            <FieldRow label="Phone" required>
+              <Input
+                type="tel"
+                value={doc.contacts.phone}
+                onChange={e => setDoc(d => ({ ...d, contacts: { ...d.contacts, phone: e.target.value } }))}
+                placeholder="+1 604 123 4567"
               />
             </FieldRow>
             <FieldRow label="Headline" required>

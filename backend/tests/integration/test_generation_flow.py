@@ -89,6 +89,66 @@ def _complete_onboarding(client) -> None:
     client.post("/api/v1/candidate-profile/complete-onboarding")
 
 
+def _upload_resume_and_jd(client) -> tuple[int, int]:
+    resume_resp = client.post(
+        f"{RESUME_API}/upload",
+        files={"file": ("resume.txt", io.BytesIO(FAKE_RESUME), "text/plain")},
+    )
+    assert resume_resp.status_code == 201, resume_resp.text
+    jd_resp = client.post(f"{JD_API}/manual", json={"raw_text": JD_TEXT})
+    assert jd_resp.status_code == 201, jd_resp.text
+    return resume_resp.json()["id"], jd_resp.json()["id"]
+
+
+def _profile_without_phone(client) -> None:
+    resp = client.put(
+        "/api/v1/candidate-profile",
+        json={
+            "profile": {
+                "candidate": {"name": "Test User"},
+                "contacts": {"email": "testuser@example.com", "phone": ""},
+            },
+            "profile_version": "1",
+        },
+    )
+    assert resp.status_code in (200, 201), resp.text
+    client.post("/api/v1/candidate-profile/complete-onboarding")
+
+
+class TestContactRequirement:
+    """Issue #185: contacts are required for registered users, not guests."""
+
+    def test_registered_user_without_phone_is_rejected(self, client):
+        _profile_without_phone(client)
+        resume_id, jd_id = _upload_resume_and_jd(client)
+        with _patch_pipeline(), _patch_model():
+            resp = client.post(
+                GEN_API,
+                json={"job_description_id": jd_id, "structured_resume_id": resume_id},
+            )
+        assert resp.status_code == 422, resp.text
+        assert "contacts.phone" in resp.json()["detail"]
+
+    def test_guest_generation_without_phone_succeeds(self, client, db, user):
+        from backend.app.api.generation import _service
+        from backend.app.schemas.generation import GenerationRequest
+
+        _profile_without_phone(client)
+        resume_id, jd_id = _upload_resume_and_jd(client)
+        with _patch_pipeline(), _patch_model():
+            result = _service(db).generate(
+                user.id,
+                GenerationRequest(
+                    job_description_id=jd_id, structured_resume_id=resume_id
+                ),
+                require_contacts=False,
+            )
+        assert result.status == "succeeded"
+        doc = client.get(f"{DOC_API}/{result.tailored_document_id}").json()
+        cover = doc["cover_letter_json"]["text"]
+        assert "testuser@example.com" in cover
+
+
 class TestFullGenerationFlow:
     def test_happy_path(self, client):
         _complete_onboarding(client)
