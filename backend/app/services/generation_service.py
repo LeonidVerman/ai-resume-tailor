@@ -71,10 +71,16 @@ class GenerationService:
         self._storage_service = storage_service
 
     def generate(
-        self, user_id: str, request: GenerationRequest, billing=None
+        self, user_id: str, request: GenerationRequest, billing=None,
+        require_contacts: bool = True,
     ) -> GenerationResponse:
         """
         Run the tailoring pipeline and persist the results.
+
+        ``require_contacts=False`` (guest generations) skips the email/phone
+        check: a guest profile is derived from the resume and cannot be
+        edited, so missing contacts are simply left out of the cover letter
+        header.
 
         Returns a GenerationResponse with the run_id and tailored_document_id.
         """
@@ -105,7 +111,7 @@ class GenerationService:
         meta = jd.metadata_jsonb or {}
 
         # Validate contacts before generation (email + phone required).
-        if profile and profile.profile_jsonb:
+        if require_contacts and profile and profile.profile_jsonb:
             _validate_contacts_for_generation(profile.profile_jsonb.get("contacts") or {})
 
         # ── Create run record ──────────────────────────────────────────────

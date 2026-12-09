@@ -38,6 +38,27 @@ class SmokeAccountDeleteResponse(BaseModel):
     deleted: bool
 
 
+def _delete_supabase_only(email: str) -> bool:
+    from backend.app.clients.supabase_client import (
+        make_supabase_client_from_settings,
+    )
+
+    try:
+        supabase = make_supabase_client_from_settings()
+        supabase_id = supabase.find_user_id_by_email(email)
+        if supabase_id is None:
+            return False
+        supabase.delete_user(supabase_id)
+    except Exception as exc:
+        logger.error("Smoke account delete: Supabase lookup/delete failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not delete the Supabase auth user",
+        )
+    logger.warning("Smoke-test Supabase-only account deleted")
+    return True
+
+
 @router.delete("/account", response_model=SmokeAccountDeleteResponse)
 def delete_smoke_account(
     db: DbDep,
@@ -60,7 +81,9 @@ def delete_smoke_account(
         select(User).where(func.lower(User.email) == email)
     ).scalar_one_or_none()
     if user is None:
-        return SmokeAccountDeleteResponse(deleted=False)
+        # Registered but never logged in (e.g. email not confirmed yet): the
+        # account exists only in Supabase Auth and would block re-registration.
+        return SmokeAccountDeleteResponse(deleted=_delete_supabase_only(email))
 
     if user.role != ROLE_USER or user.stripe_customer_id:
         logger.error(
