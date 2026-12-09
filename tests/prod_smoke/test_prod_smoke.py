@@ -93,7 +93,12 @@ def test_guest_tryout(page, resume_file, tmp_path):
         page.get_by_role("checkbox").check()
 
     with step(page, "guest upload resume"):
-        page.locator('input[type="file"]').set_input_files(str(resume_file))
+        # The upload stays disabled until the legal documents have loaded and
+        # the verification token has arrived; a file chosen before that is
+        # silently ignored by the page.
+        file_input = page.locator('input[type="file"]')
+        expect(file_input).to_be_enabled(timeout=30_000)
+        file_input.set_input_files(str(resume_file))
         outcome = page.get_by_text("Resume processed").or_(page.locator(ERROR_LINE))
         expect(outcome.first).to_be_visible(timeout=UPLOAD_TIMEOUT)
         expect(page.get_by_text("Resume processed")).to_be_visible()
