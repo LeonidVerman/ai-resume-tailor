@@ -2,7 +2,7 @@
 
 AI-powered resume tailoring tool — generates tailored resumes and cover letters for specific job descriptions using a two-phase LLM pipeline.
 
-**Version 0.9.0.4.BETA** — backend support for an automated production smoke test: a secret Turnstile token and a cleanup endpoint locked to one test account (#178); 0.9.0.3.BETA: admin page and `/health` show the release version instead of `dev` (#174); 0.9.0.2.BETA: password-reset links work again (Supabase client forced to the implicit auth flow, #171); 0.9.0.1.BETA: Turnstile widget loads on `/try` in production (#168); 0.9.BETA: guest (no-account) resume generation via the public `/try` flow with Turnstile, caps, claim-on-register and retention cleanup (#155); GPT-6 model upgrade with every LLM task's model configurable on the admin page (#164)
+**Version 0.9.0.5.BETA** — admin benchmark table shows generation and judge models per run, skipped positions are reported and empty runs fail (#177); benchmark positions are stored job-description files instead of scraped URLs (#181); 0.9.0.4.BETA: backend support for an automated production smoke test: a secret Turnstile token and a cleanup endpoint locked to one test account (#178); 0.9.0.3.BETA: admin page and `/health` show the release version instead of `dev` (#174); 0.9.0.2.BETA: password-reset links work again (Supabase client forced to the implicit auth flow, #171); 0.9.0.1.BETA: Turnstile widget loads on `/try` in production (#168); 0.9.BETA: guest (no-account) resume generation via the public `/try` flow with Turnstile, caps, claim-on-register and retention cleanup (#155); GPT-6 model upgrade with every LLM task's model configurable on the admin page (#164)
 
 ---
 

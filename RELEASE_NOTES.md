@@ -1,5 +1,16 @@
 # Release Notes
 
+## 0.9.0.5.BETA — 2026-12-08
+
+### New features
+- **#177 Admin benchmark table should show the generation and judge models per run**: benchmark run rows and the detail modal now show the generation model (`simple_model`) and judge model (`assess_model`) recorded when the run started, so runs can be compared per model. The Positions column shows `completed / total` for every status.
+- **#181 Benchmark: store job descriptions as files instead of scraping URLs**: `benchmark/positions.txt` entries may be JSON files under `benchmark/positions/` (`company`, `job_title`, `description`, `source_url`, `captured_at`); http(s) URLs are still accepted and scraped at run time. The committed set is five Engineering Manager roles exported verbatim from production job descriptions: League (the only surviving original benchmark position), Render, GitLab, Hightouch and Upstart. All five original hiring.cafe URLs now return HTTP 410 and the April job texts were never persisted, so earlier benchmark scores are not comparable with runs on this set; the first run on it is the new gpt-5.2 baseline.
+
+### Bug fixes
+- **#177 Benchmark run 11 completed with integrated score 0.00 although no position was scored**: the worker swallowed scrape/tailor/assess failures and the run averaged an empty list. Skipped positions are now recorded in the report (`skipped`: position, stage, error), listed in the detail modal, and a run in which nothing was scored ends as `failed` with a one-line summary of the skips. Starting a run also returns 503 when a referenced position file is missing.
+
+---
+
 ## 0.9.0.4.BETA — 2026-12-08
 
 ### New features

@@ -1,5 +1,15 @@
-https://hiring.cafe/viewjob/8ma69ztvoreoqxp2
-https://hiring.cafe/viewjob/zn9vgcaf0rsurkiw
-https://hiring.cafe/viewjob/1u2746kbh2l9crgk
-https://hiring.cafe/viewjob/53s2xltymtjae86o
-https://hiring.cafe/viewjob/exwk8pxuhzs8v6d6
+# Benchmark positions — one entry per line, blank lines and # comments ignored.
+#
+# An entry is either a path to a job-description JSON file, relative to this
+# directory (fields: company, job_title, description, optional source_url and
+# captured_at), or an http(s) URL that is scraped at run time.  Stored files
+# are preferred: scraped postings disappear (hiring.cafe returns HTTP 410 for
+# all five original URLs), which makes runs impossible to compare over time.
+#
+# The current set is five Engineering Manager roles, exported verbatim from
+# job_descriptions captured in March–April 2026.
+positions/league.json
+positions/render.json
+positions/gitlab.json
+positions/hightouch.json
+positions/upstart.json

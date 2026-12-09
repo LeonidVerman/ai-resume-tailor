@@ -585,6 +585,8 @@ export interface BenchmarkRunSummary {
   completed_positions: number;
   integrated_score: number | null;
   generation_mode: GenerationMode | null;
+  simple_model: string | null;   // generation model used for the run
+  assess_model: string | null;   // judge model used for the run
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -606,6 +608,12 @@ export interface BenchmarkPositionSummary {
   integrated_score: number | null;
 }
 
+export interface BenchmarkSkippedPosition {
+  position_url: string;
+  stage: "scrape" | "tailoring" | "assess" | string;
+  error: string;
+}
+
 export interface BenchmarkRunDetail extends BenchmarkRunSummary {
   truthfulness_score: number | null;
   role_fit_score: number | null;
@@ -615,11 +623,11 @@ export interface BenchmarkRunDetail extends BenchmarkRunSummary {
   constraint_compliance_score: number | null;
   cover_letter_effectiveness_score: number | null;
   overall_readiness_score: number | null;
-  simple_model: string | null;
   error_message: string | null;
   report_dir: string | null;
   weights_json: Record<string, number> | null;
   positions: BenchmarkPositionSummary[];
+  skipped?: BenchmarkSkippedPosition[];
 }
 
 // ── Generic ───────────────────────────────────────────────────────────────
