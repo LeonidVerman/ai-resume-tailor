@@ -115,12 +115,14 @@ def _run_one_sample(
     run_sample_dir: str,
     lo_method: str,
     dpi: int,
+    renderer: str = "current",
 ) -> dict:
     """Run the full pipeline + comparison for one sample.
 
     Returns a report dict.
     """
-    from tailor.eval.pipeline import run_pipeline
+    from tailor.eval.pipeline import RENDERERS
+    run_pipeline = RENDERERS[renderer]
     from tailor.eval.extractor import extract
     from tailor.eval.comparator import compare
     from tailor.eval.visualizer import render_page_artifacts
@@ -208,23 +210,26 @@ def cmd_run(args: argparse.Namespace) -> int:
     pdfs = _collect_pdfs(
         directory=args.dir,
         files=args.files,
-        excludes=_DEFAULT_EXCLUDES,
+        excludes=frozenset() if args.include_all else _DEFAULT_EXCLUDES,
     )
 
-    print(f"\npdf-eval  run_id={run_id}  samples={len(pdfs)}  dpi={args.dpi}")
+    print(f"\npdf-eval  run_id={run_id}  samples={len(pdfs)}  dpi={args.dpi}  renderer={args.renderer}")
     print(f"Output: {run_dir}\n")
 
     sample_reports: list[dict] = []
     for pdf_path in pdfs:
         sid = _sample_id(pdf_path)
         sample_dir = os.path.join(run_dir, sid)
-        report = _run_one_sample(pdf_path, sample_dir, lo_method=args.lo_method, dpi=args.dpi)
+        report = _run_one_sample(
+            pdf_path, sample_dir, lo_method=args.lo_method, dpi=args.dpi, renderer=args.renderer,
+        )
         sample_reports.append(report)
 
     # Load baseline for regression comparison
     baseline = load_baseline(eval_root)
 
     summary = build_run_summary(run_id, sample_reports, baseline_summary=baseline)
+    summary["renderer"] = args.renderer
     write_run_summary(summary, run_dir)
 
     # Print aggregate summary
@@ -308,6 +313,14 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         "--lo-method", default="subprocess",
         choices=["subprocess", "docker", "local"],
         help="LibreOffice DOCX→PDF method (default: subprocess)",
+    )
+    p.add_argument(
+        "--renderer", default="current", choices=["current", "pdf2docx"],
+        help="PDF→DOCX renderer: 'current' (IR + compiler) or experimental 'pdf2docx'",
+    )
+    p.add_argument(
+        "--include-all", action="store_true",
+        help="Do not skip the default-excluded samples",
     )
 
 
