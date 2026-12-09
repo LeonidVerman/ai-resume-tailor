@@ -182,6 +182,9 @@ def _registered_user_journey(page, resume_file, tmp_path, password, new_password
             page.get_by_role("heading", name="Set up your candidate profile")
         ).to_be_visible()
         page.get_by_placeholder("Jane Smith").fill(CANDIDATE_NAME)
+        # Email is pre-filled from the account email; phone must be typed.
+        expect(page.get_by_placeholder("jane@example.com")).to_have_value(SMOKE_EMAIL)
+        page.get_by_placeholder("+1 604 123 4567").fill("+1 555 010 0199")
         page.get_by_placeholder("Software engineer, backend systems").fill(
             "Senior backend engineer, Python services and data platforms"
         )
@@ -209,21 +212,6 @@ def _registered_user_journey(page, resume_file, tmp_path, password, new_password
             page.wait_for_timeout(500)
         finish.click()
         page.wait_for_url("**/generate", timeout=60_000)
-
-    with step(page, "add profile contacts"):
-        # The onboarding wizard has no contact fields, but generation
-        # requires an email and a phone number in the profile.
-        page.goto(f"{BASE_URL}/profile")
-        expect(page.locator(f'input[value="{CANDIDATE_NAME}"]')).to_be_visible()
-        page.get_by_placeholder("jane@example.com").fill("alex.morgan@example.com")
-        page.get_by_placeholder("+1 604 123 4567").fill("+1 555 010 0199")
-        with page.expect_response(
-            lambda r: r.url.endswith("/candidate-profile")
-            and r.request.method == "PUT",
-            timeout=60_000,
-        ) as saved:
-            page.get_by_role("button", name="Save profile").click()
-        assert saved.value.ok, f"profile was not saved: HTTP {saved.value.status}"
 
     with step(page, "upload resume"):
         page.goto(f"{BASE_URL}/resumes")
