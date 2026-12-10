@@ -296,3 +296,90 @@ def test_only_pdf_sources_are_supported():
     with pytest.raises(ValueError, match="PDF"):
         get_engine("flow").parse(b"", "docx")
     assert get_engine("flow").source_kinds == ("pdf",)
+
+
+# ── Artwork that belongs to the text ───────────────────────────────────────
+
+def _dot_image(page, x: float, y: float) -> None:
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 8, 8), False)
+    pix.set_rect(pix.irect, (200, 0, 0))
+    page.insert_image(fitz.Rect(x, y, x + 4, y + 4), pixmap=pix)
+
+
+def test_bullets_drawn_as_small_images_become_text():
+    def draw(page):
+        for y in (193, 213):
+            _dot_image(page, 60, y)
+
+    document = read_pdf(_pdf([[(50, 100, "EXPERIENCE", 14), (75, 200, "First item"), (75, 220, "Second item")]], draw))
+    items = [p for p in _paragraphs(document) if p.text.endswith("item")]
+    assert [(p.bullet, p.bullet_style.color, p.art) for p in items] == [("•", "C80000", [])] * 2
+
+
+def test_bullets_drawn_in_one_path_become_text():
+    def draw(page):
+        shape = page.new_shape()
+        for y in (195, 215):
+            shape.draw_circle((62, y), 2)
+        shape.finish(fill=(0, 0, 0), color=None)
+        shape.commit()
+
+    document = read_pdf(_pdf([[(50, 100, "EXPERIENCE", 14), (75, 200, "First item"), (75, 220, "Second item")]], draw))
+    assert [p.bullet for p in _paragraphs(document) if p.text.endswith("item")] == ["•", "•"]
+
+
+def test_bullet_beside_the_middle_of_a_paragraph_belongs_to_all_of_it():
+    document = read_pdf(_sample(27))
+    job = next(p for p in _paragraphs(document) if p.text.startswith("Worked with a team"))
+    assert job.bullet == "•" and job.text.endswith("composite")
+
+
+def test_symbols_before_contacts_are_icons_not_bullets():
+    contacts = [p for p in _paragraphs(read_pdf(_sample(35))) if p.text in ("ifropc", "zegleb")]
+    assert len(contacts) == 2
+    assert not any(p.bullet for p in contacts)
+
+
+def test_line_on_white_paper_is_not_a_footer():
+    document = read_pdf(_sample(36))
+    assert not any(group.fixed for group in document.groups)
+    texts = _texts(document)
+    company = next(i for i, t in enumerate(texts) if t.startswith("GlobalLogic"))
+    assert texts[company + 2].startswith("Developed Java applications")
+
+
+def test_blanks_inside_addresses_are_removed():
+    assert any("www.theladders.com/expert/my-profile" in t for t in _texts(read_pdf(_sample(5))))
+
+
+# ── Rewrite rules on real samples ──────────────────────────────────────────
+
+def _rendered_texts(number: int) -> list[str]:
+    document = _render(_sample(number), _llm_text(number))
+    return [
+        "".join(t.text or "" for t in p.iter(qn("w:t"))).strip() for p in document.element.body.iter(qn("w:p"))
+    ]
+
+
+def test_title_line_stays_when_the_content_merges_it_with_the_intro():
+    texts = _rendered_texts(5)
+    at = texts.index("Software Development Leader")
+    assert "Custom Software Solutions Design and Development" in texts[at + 1]
+
+
+def test_projects_the_content_lists_as_jobs_are_not_repeated():
+    texts = _rendered_texts(40)
+    assert sum(t.startswith("PicoShell") for t in texts) == 1
+    assert not any("PROJECTS |" in t for t in texts)
+
+
+def test_skill_level_bars_go_with_the_old_skills():
+    assert "Ruby On Rails" not in _rendered_texts(39)
+
+
+def test_nested_columns_have_no_extra_paragraphs():
+    """python-docx adds a paragraph of default height after a nested table."""
+    document = Document(io.BytesIO(write_docx(read_pdf(_sample(39)))))
+    for cell in document.element.body.iter(qn("w:tc")):
+        for p in cell.findall(qn("w:p")):
+            assert p.find(f"{qn('w:pPr')}/{qn('w:spacing')}") is not None

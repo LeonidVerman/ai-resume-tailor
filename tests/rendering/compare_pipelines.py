@@ -352,8 +352,13 @@ def main(argv: list[str] | None = None) -> int:
     # when this script is invoked via %* from test_rendering.cmd.
     args, _ = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
 
+    from tailor.rendering import get_engine
+
     global _ENGINE, _REND_DOCX_DIR, _REND_PDF_DIR
     _ENGINE = args.engine
+    if "docx" not in get_engine(_ENGINE).source_kinds:
+        print(f"Engine '{_ENGINE}' renders PDF resumes only: no DOCX output to compare with.")
+        return 0
     _REND_DOCX_DIR = artefact_root(_ENGINE) / "rendering" / "docx"
     _REND_PDF_DIR = artefact_root(_ENGINE) / "rendering" / "pdf"
 
