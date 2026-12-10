@@ -28,7 +28,7 @@ from typing import Iterable
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 # Fills smaller than this (pt²) are ignored: bullet dots, glyph artefacts.
-_MIN_FILL_AREA_PT2 = 4.0
+_MIN_FILL_AREA_PT2 = 0.5
 # Thin rules narrower than this are still kept (h_rules are ~0.5-2 pt tall).
 _MIN_FILL_SIDE_PT = 0.3
 # Frame width slack so that slightly wider substitute fonts do not wrap.
@@ -114,21 +114,83 @@ def _add_shading(paragraph, fill_hex: str) -> None:
 
 
 def _iter_fills(page) -> Iterable[tuple[float, float, float, float, str]]:
-    """Filled rectangles worth painting: (x0, y0, w, h, fill_hex)."""
-    for d in page.get_drawings():
+    """Filled rectangles worth painting: (x0, y0, w, h, fill_hex).
+
+    Uses ``get_drawings(extended=True)`` so a fill is clipped to the scissor
+    rectangles of the clip paths enclosing it (a page-size dark rect clipped to
+    a sidebar must not paint the whole page).  Paths made only of ``re`` items
+    are painted item by item (a path holding many bullet squares must not
+    become one black block); tiny curved paths (bullet dots) are painted as
+    their bbox; other curved paths (icons, decorations) are skipped.
+    """
+    import fitz
+
+    clips: list[tuple[int, fitz.Rect]] = []  # (level, scissor) stack
+    for d in page.get_drawings(extended=True):
+        level = int(d.get("level", 0))
+        while clips and clips[-1][0] >= level:
+            clips.pop()
+        if d.get("type") == "clip":
+            sc = d.get("scissor")
+            if sc is not None:
+                clips.append((level, fitz.Rect(sc)))
+            continue
+        items = d.get("items", [])
         fill = _fill_hex(d.get("fill"))
         if not fill:
+            # Stroke-only paths: paint axis-aligned line segments (section
+            # rules, dividers, box edges) as thin rectangles in the stroke
+            # colour.  Curves (rings, icons) are skipped.
+            stroke = _fill_hex(d.get("color"))
+            lw = float(d.get("width") or 0.0)
+            if not stroke or lw <= 0:
+                continue
+            segs: list[tuple[float, float, float, float]] = []
+            for it in items:
+                if it[0] == "l":
+                    (x0, y0), (x1, y1) = (it[1].x, it[1].y), (it[2].x, it[2].y)
+                    segs.append((x0, y0, x1, y1))
+                elif it[0] == "re":
+                    r = fitz.Rect(it[1])
+                    segs += [(r.x0, r.y0, r.x1, r.y0), (r.x0, r.y1, r.x1, r.y1),
+                             (r.x0, r.y0, r.x0, r.y1), (r.x1, r.y0, r.x1, r.y1)]
+            for x0, y0, x1, y1 in segs:
+                if abs(y1 - y0) < 0.5:   # horizontal
+                    r = fitz.Rect(min(x0, x1), y0 - lw / 2, max(x0, x1), y0 + lw / 2)
+                elif abs(x1 - x0) < 0.5:  # vertical
+                    r = fitz.Rect(x0 - lw / 2, min(y0, y1), x0 + lw / 2, max(y0, y1))
+                else:
+                    continue
+                for _, sc in clips:
+                    r = r & sc
+                r = r & page.rect
+                if r.is_empty or r.width < _MIN_FILL_SIDE_PT or r.height < _MIN_FILL_SIDE_PT:
+                    continue
+                yield r.x0, r.y0, max(r.width, 0.5), max(r.height, 0.5), stroke
             continue
-        r = d.get("rect")
-        if r is None or r.is_empty:
+        kinds = {it[0] for it in items}
+        bbox = d.get("rect")
+        if bbox is None or fitz.Rect(bbox).is_empty:
             continue
-        w, h = r.width, r.height
-        if w < _MIN_FILL_SIDE_PT or h < _MIN_FILL_SIDE_PT or w * h < _MIN_FILL_AREA_PT2:
+        bbox = fitz.Rect(bbox)
+        if kinds == {"re"}:
+            rects = [fitz.Rect(it[1]) for it in items]
+        elif bbox.width <= 6.0 and bbox.height <= 6.0:
+            rects = [bbox]  # bullet dot
+        elif kinds <= {"l", "qu"} and len(items) <= 5:
+            rects = [bbox]  # simple closed polygon (band drawn as lines)
+        else:
             continue
-        # Only axis-aligned rectangle-ish paths: every item is a rect or a line.
-        if any(it[0] not in ("re", "l", "qu") for it in d.get("items", [])):
-            continue
-        yield r.x0, r.y0, w, h, fill
+        for r in rects:
+            for _, sc in clips:
+                r = r & sc
+            r = r & page.rect
+            if r.is_empty:
+                continue
+            w, h = r.width, r.height
+            if w < _MIN_FILL_SIDE_PT or h < _MIN_FILL_SIDE_PT or w * h < _MIN_FILL_AREA_PT2:
+                continue
+            yield r.x0, r.y0, w, h, fill
 
 
 def _iter_images(page, doc) -> Iterable[tuple[float, float, float, float, bytes]]:
@@ -187,7 +249,9 @@ def pdf_to_frames_docx(pdf_bytes: bytes, docx_out: str) -> dict:
         for x0, y0, w, h, fill in _iter_fills(page):
             p = document.add_paragraph()
             _add_frame_pr(p, x0, y0, w, h)
-            _zero_spacing(p, min(h, 1.0))
+            # Shading only paints the paragraph's line box, so make that one
+            # exact line as tall as the frame.
+            _zero_spacing(p, h)
             _add_shading(p, fill)
             stats["fills"] += 1
 
@@ -212,7 +276,10 @@ def pdf_to_frames_docx(pdf_bytes: bytes, docx_out: str) -> dict:
                 lx0, ly0, lx1, ly1 = line["bbox"]
                 line_h = max(ly1 - ly0, 1.0)
                 p = document.add_paragraph()
-                _add_frame_pr(p, lx0, ly0, (lx1 - lx0) + _WIDTH_SLACK_PT, line_h)
+                # Frame extends to the page edge: lines are left-aligned at
+                # their own x0, so a wider frame changes nothing visually but
+                # keeps a wider substitute font from wrapping and being clipped.
+                _add_frame_pr(p, lx0, ly0, max(page.rect.width - lx0 - 1.0, (lx1 - lx0) + _WIDTH_SLACK_PT), line_h)
                 _zero_spacing(p, line_h)
                 for s in spans:
                     run = p.add_run(s["text"])
