@@ -7,13 +7,10 @@ pipeline for each: parse template → apply LLM output → render DOCX → PDF.
 Fresh IR is always built from the original DOCX/PDF template — never reused
 from the pre-stored updated_ir in generation JSON files.
 
-The pipeline path mirrors what the webapp uses:
-  DOCX source:
-      compile_resume(template_path, llm_text, output_path)  ← same as RenderingService
-
-  PDF source:
-      Skipped (requires LibreOffice PDF→DOCX conversion at runtime; not available
-      in all environments).  Re-enable by implementing pdf_to_ir() below.
+Rendering goes through the rendering library (tailor.rendering), like the webapp:
+engine.parse(source) -> translate the LLM text -> engine.render(document, content).
+Every rendered sample gets a stamp (see artefacts.py) so that graders can tell
+whether it is current.
 
 Discovery:
   classification/docx/{N}-*_input.json  ← DOCX classified templates
@@ -34,7 +31,7 @@ Usage:
   python tests/rendering/render_samples.py            # all matched pairs
   python tests/rendering/render_samples.py 1          # sample with prefix 1
   python tests/rendering/render_samples.py 1-Leonid   # match by filename fragment
-  python tests/rendering/render_samples.py --roundtrip --pdf-only   # SaaS-shaped: IR -> JSON -> IR -> render
+  python tests/rendering/render_samples.py --engine legacy          # choose the rendering engine
 """
 from __future__ import annotations
 
@@ -48,7 +45,7 @@ import sys
 import tempfile
 import traceback
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
 
@@ -62,23 +59,39 @@ _RES_PDF_DIR  = _SAMPLES / "resume" / "pfd"   # note: legacy typo preserved
 _CLS_DOCX_DIR = _SAMPLES / "classification" / "docx"
 _CLS_PDF_DIR  = _SAMPLES / "classification" / "pdf"
 
-_OUT_IR_DOCX  = _REPO / "tmp" / "artefacts" / "ir"      / "docx"
-_OUT_IR_PDF   = _REPO / "tmp" / "artefacts" / "ir"      / "pdf"
-_OUT_REND_DOCX = _REPO / "tmp" / "artefacts" / "rendering" / "docx"
-_OUT_REND_PDF  = _REPO / "tmp" / "artefacts" / "rendering" / "pdf"
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(_REPO / "src"))
+from artefacts import DEFAULT_ENGINE, artefact_root, remove_outputs, stamp_path, write_stamp  # noqa: E402
 
-# Rendered-document IR (re-parsed from the output DOCX/PDF, used by grade_layout.py)
-_OUT_REND_IR_DOCX = _OUT_REND_DOCX / "ir"
-_OUT_REND_IR_PDF  = _OUT_REND_PDF  / "ir"
 
-_OUT_SS_DOCX = _OUT_REND_DOCX / "screenshots"
-_OUT_SS_PDF  = _OUT_REND_PDF  / "screenshots"
+def _use_engine(engine: str) -> None:
+    """Point all output directories at *engine*'s artefacts."""
+    global _ENGINE, _OUT_IR_DOCX, _OUT_IR_PDF, _OUT_REND_DOCX, _OUT_REND_PDF
+    global _OUT_REND_IR_DOCX, _OUT_REND_IR_PDF, _OUT_SS_DOCX, _OUT_SS_PDF
+    global _OUT_BATCH_DOCX, _OUT_BATCH_PDF_SRC
 
-# Transient batch dirs: LO writes PDFs here, then they are copied to the
-# rendering dir.  Kept separate per source-kind so that docx-source and
-# pdf-source samples (which share the same filename stem) never collide.
-_OUT_BATCH_DOCX = _OUT_REND_DOCX / "_batch"
-_OUT_BATCH_PDF_SRC = _OUT_REND_PDF / "_batch"
+    _ENGINE = engine
+    root = artefact_root(engine)
+    _OUT_IR_DOCX   = root / "ir" / "docx"
+    _OUT_IR_PDF    = root / "ir" / "pdf"
+    _OUT_REND_DOCX = root / "rendering" / "docx"
+    _OUT_REND_PDF  = root / "rendering" / "pdf"
+
+    # Rendered-document IR (re-parsed from the output DOCX/PDF, used by grade_layout.py)
+    _OUT_REND_IR_DOCX = _OUT_REND_DOCX / "ir"
+    _OUT_REND_IR_PDF  = _OUT_REND_PDF  / "ir"
+
+    _OUT_SS_DOCX = _OUT_REND_DOCX / "screenshots"
+    _OUT_SS_PDF  = _OUT_REND_PDF  / "screenshots"
+
+    # Transient batch dirs: LO writes PDFs here, then they are copied to the
+    # rendering dir.  Kept separate per source-kind so that docx-source and
+    # pdf-source samples (which share the same filename stem) never collide.
+    _OUT_BATCH_DOCX = _OUT_REND_DOCX / "_batch"
+    _OUT_BATCH_PDF_SRC = _OUT_REND_PDF / "_batch"
+
+
+_use_engine(DEFAULT_ENGINE)
 
 _NUM_RE = re.compile(r"^(\d+)-")
 
@@ -253,8 +266,7 @@ def _generate_screenshot(
 # ---------------------------------------------------------------------------
 
 def _compile_sample(pair: SamplePair, verbose: bool = True,
-                    timeline_v2_disabled: bool = False,
-                    roundtrip: bool = False) -> _Compiled | None:
+                    timeline_v2_disabled: bool = False) -> _Compiled | None:
     """Stages 1–5a: load JSON, compile DOCX, save IR.  Returns None on failure."""
     tag = f"[{pair.prefix}/{pair.source_kind.upper()}]"
 
@@ -305,13 +317,20 @@ def _compile_sample(pair: SamplePair, verbose: bool = True,
     # correct rendered file.
     grader_pdf = out_rend_dir / f"{stem}.pdf"
 
+    # A failed render must leave nothing behind that could be graded as current.
+    batch_dir = _OUT_BATCH_DOCX if pair.source_kind == "docx" else _OUT_BATCH_PDF_SRC
+    try:
+        remove_outputs(out_ir, out_rend_ir, out_docx, grader_pdf, stamp_path(out_docx),
+                       batch_dir / f"{stem}.pdf")
+    except OSError as e:
+        print(f"{tag} FAIL [stage=clean] cannot delete old output (open in another program?): {e}")
+        return None
+
     # ── Stage 3: load per-source-kind classification ─────────────────────────
     # Prefer tests/samples/classification/{source_kind}/{stem}.json (API response
     # envelope; extract nested "classification" key).  Fall back to the embedded
     # structured_resume.classification in the generation JSON when the file is absent.
     classification = None
-    sys.path.insert(0, str(_REPO / "src"))
-    from tailor.compiler.classification_models import ClassificationOutput
 
     cls_dir = _CLS_DOCX_DIR if pair.source_kind == "docx" else _CLS_PDF_DIR
     cls_file = cls_dir / f"{stem}.json"
@@ -320,7 +339,7 @@ def _compile_sample(pair: SamplePair, verbose: bool = True,
             with open(cls_file, encoding="utf-8") as _f:
                 _cls_data = json.load(_f)
             cls_dict = _cls_data.get("classification") or _cls_data
-            classification = ClassificationOutput.from_dict(cls_dict)
+            classification = cls_dict
             if verbose:
                 print(f"  classification: {cls_file.relative_to(_REPO)}")
         except Exception as e:
@@ -329,61 +348,30 @@ def _compile_sample(pair: SamplePair, verbose: bool = True,
         try:
             cls_dict = structured_resume_data.get("classification")
             if cls_dict:
-                classification = ClassificationOutput.from_dict(cls_dict)
+                classification = cls_dict
                 if verbose:
                     print(f"  classification: fallback from generation JSON structured_resume")
         except Exception as e:
             print(f"{tag} WARN [stage=load-classification] {type(e).__name__}: {e} — rendering without classification")
 
-    # ── Stage 4: run the webapp rendering pipeline ─────────────────────────
+    # ── Stage 4: render through the library, exactly like the webapp ───────
     try:
-        sys.path.insert(0, str(_REPO / "src"))
+        from tailor.content_translator import translate_resume_text
+        from tailor.rendering import get_engine
 
         if timeline_v2_disabled:
             from tailor.compiler.docx_renderer import _set_timeline_row_table_v2
             _set_timeline_row_table_v2(False)
-
         try:
-            if pair.source_kind == "docx":
-                from tailor.compiler.pipeline import compile_resume
-                updated = compile_resume(
-                    template_path=str(pair.resume_path),
-                    llm_text=llm_text,
-                    output_path=str(out_docx),
-                    classification=classification,
-                )
-            else:  # pdf
-                style_docx = _RES_DOCX_DIR / (stem + ".docx")
-                if not style_docx.exists():
-                    print(f"{tag} SKIP — no companion DOCX style template for {stem!r}")
-                    return None
-                if roundtrip:
-                    # SaaS-shaped path: parse → to_dict → JSON → from_dict →
-                    # compile_resume_from_ir, exercising the DB serialisation
-                    # boundary (issue #160; would have caught the #158 family).
-                    from tailor.compiler.models import ResumeDocument
-                    from tailor.compiler.pdf_parser import parse_pdf
-                    from tailor.compiler.pipeline import compile_resume_from_ir
-                    _ir_dict = json.loads(json.dumps(parse_pdf(pair.resume_path.read_bytes()).to_dict()))
-                    updated = compile_resume_from_ir(
-                        template_ir=ResumeDocument.from_dict(_ir_dict),
-                        llm_text=llm_text,
-                        output_path=str(out_docx),
-                        style_template_path=str(style_docx),
-                        classification=classification,
-                    )
-                else:
-                    from tailor.compiler.pipeline import compile_resume_from_pdf
-                    updated = compile_resume_from_pdf(
-                        pdf_path=str(pair.resume_path),
-                        llm_text=llm_text,
-                        output_path=str(out_docx),
-                        style_template_path=str(style_docx),
-                        classification=classification,
-                    )
+            engine = get_engine(_ENGINE)
+            document = engine.parse(pair.resume_path.read_bytes(), pair.source_kind)
+            if document.model is not None:
+                # The webapp stores the parsed model as JSON between upload and render.
+                document = replace(document, model=json.loads(json.dumps(document.model)))
+            result = engine.render(document, translate_resume_text(llm_text), classification)
+            out_docx.write_bytes(result.docx)
         finally:
             if timeline_v2_disabled:
-                from tailor.compiler.docx_renderer import _set_timeline_row_table_v2
                 _set_timeline_row_table_v2(True)  # restore default
     except Exception as e:
         print(f"{tag} FAIL [stage=compile-resume] {type(e).__name__}: {e}")
@@ -515,13 +503,13 @@ def _finish_sample(compiled: _Compiled, batch_pdf_map: dict[Path, Path],
             shutil.copy2(str(batch_pdf), str(compiled.grader_pdf))
         if verbose:
             print(f"  PDF   -> {compiled.grader_pdf.relative_to(_REPO)}")
-    elif compiled.grader_pdf.exists():
-        # PDF wasn't refreshed but a previous version exists — warn, don't fail.
-        if verbose:
-            print(f"{tag} WARN: PDF not refreshed — LibreOffice did not produce {compiled.out_docx.stem}.pdf")
     else:
-        print(f"{tag} FAIL [stage=docx-to-pdf] PDF not found at {compiled.grader_pdf}")
+        print(f"{tag} FAIL [stage=docx-to-pdf] LibreOffice did not produce {compiled.out_docx.stem}.pdf")
         return False
+    write_stamp(
+        compiled.out_docx, _ENGINE, compiled.pair.source_kind,
+        ["no-timeline-v2"] if compiled.timeline_v2_disabled else [],
+    )
 
     # ── Stage 6: side-by-side screenshot ──────────────────────────────────
     if screenshots:
@@ -573,9 +561,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pdf-only", action="store_true", default=False,
                         help="Render only PDF-origin samples.")
     parser.add_argument("--roundtrip", action="store_true", default=False,
-                        help="PDF-origin samples: serialise the parsed IR to JSON and back "
-                             "before rendering (the SaaS DB path) instead of rendering the "
-                             "fresh parse.")
+                        help="Deprecated: PDF-origin samples always go through the JSON "
+                             "round trip of the parsed model now, like in the webapp.")
+    parser.add_argument("--engine", default=DEFAULT_ENGINE, metavar="NAME",
+                        help=f"Rendering engine (default: {DEFAULT_ENGINE}). Other engines write "
+                             "to tmp/artefacts/engines/<NAME>/.")
     parser.add_argument("--no-timeline-v2", dest="disable_timeline_v2",
                         action="store_true", default=False,
                         help="Disable the v2 timeline table renderer (kill switch). "
@@ -588,6 +578,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Show this help message and exit.")
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+    from tailor.rendering import get_engine
+    try:
+        get_engine(args.engine)
+    except ValueError as e:
+        parser.error(str(e))
+    _use_engine(args.engine)
     # Join multiple positional args: "2 3 4" → "2 3 4" so discover() can split them.
     filter_arg = " ".join(args.filter) if args.filter else None
     screenshots = args.screenshots
@@ -603,8 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("  Screenshots: OFF")
     print(f"  TIMELINE_V2: {'DISABLED (--no-timeline-v2)' if timeline_v2_disabled else 'auto (on for eligible templates)'}")
-    if args.roundtrip:
-        print("  PDF IR: JSON round-trip (parse -> to_dict -> from_dict -> render)")
+    print(f"  ENGINE: {args.engine}")
 
     try:
         pairs, skips = discover(filter_arg)
@@ -640,8 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     compiled_list: list[_Compiled] = []
     for pair in pairs:
         c = _compile_sample(pair, verbose=True,
-                            timeline_v2_disabled=timeline_v2_disabled,
-                            roundtrip=args.roundtrip)
+                            timeline_v2_disabled=timeline_v2_disabled)
         if c:
             compiled_list.append(c)
         else:

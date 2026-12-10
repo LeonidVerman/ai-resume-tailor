@@ -61,6 +61,48 @@ def build_aggregate(grades: list[SampleGrade]) -> dict:
     }
 
 
+def injected_lines_totals(grades: list[SampleGrade]) -> dict:
+    """Sum the line-level injection results over *grades*."""
+    results = [g.injected_lines for g in grades if g.injected_lines]
+    return {
+        "checked": len(results),
+        "passed": sum(r["passed"] for r in results),
+        "expected": sum(r["expected"] for r in results),
+        "missing": sum(len(r["missing"]) for r in results),
+        "template_expected": sum(r["template_expected"] for r in results),
+        "template_lost": sum(len(r["template_lost"]) for r in results),
+        "identity_expected": sum(r["identity_expected"] for r in results),
+        "identity_wrong": sum(
+            len(r["identity_lost"]) + len(r["identity_changed"]) for r in results
+        ),
+        "originals_expected": sum(r["originals_expected"] for r in results),
+        "originals_lost": sum(len(r["originals_lost"]) for r in results),
+        "placement_checked": sum(r["placement_checked"] for r in results),
+        "misplaced": sum(len(r["misplaced"]) for r in results),
+        "leftover": sum(len(r["leftover"]) for r in results),
+    }
+
+
+def format_injected_lines(result: dict) -> str:
+    """One-line summary of a sample's line-level injection result."""
+    by_kind: dict[str, int] = {}
+    for m in result["missing"]:
+        key = m["section"] if m["kind"] == "text" else f"{m['section']} {m['kind']}"
+        by_kind[key] = by_kind.get(key, 0) + 1
+    detail = f" ({', '.join(f'{k}: {n}' for k, n in by_kind.items())})" if by_kind else ""
+    return (
+        f"{'OK' if result['passed'] else 'INCOMPLETE'}  "
+        f"LLM lines missing {len(result['missing'])}/{result['expected']}{detail}, "
+        f"template lines lost {len(result['template_lost'])}/{result['template_expected']}, "
+        f"titles/companies/dates wrong "
+        f"{len(result['identity_lost']) + len(result['identity_changed'])}/{result['identity_expected']}, "
+        f"dropped intros/tech lines not kept "
+        f"{len(result['originals_lost'])}/{result['originals_expected']}, "
+        f"under the wrong job {len(result['misplaced'])}/{result['placement_checked']}, "
+        f"old text left {len(result['leftover'])}"
+    )
+
+
 def compare_baseline(
     grades: list[SampleGrade],
     baseline_path: str,
@@ -148,6 +190,25 @@ def write_summary_txt(
         for ev in g.evidence[:2]:
             lines.append(f"             {ev}")
     lines.append("")
+
+    incomplete = [g for g in grades if g.injected_lines and not g.injected_lines["passed"]]
+    if incomplete:
+        lines.append("--- Incomplete content (final DOCX and PDF, line by line) ---")
+        for g in incomplete:
+            lines.append(f"  [{g.facts.get('origin', '?')}] {g.sample_id}")
+            lines.append(f"      {format_injected_lines(g.injected_lines)}")
+            for m in g.injected_lines["missing"]:
+                lines.append(f"      missing   {m['section']}: {m['text'][:100]}")
+            for key, label in (
+                ("template_lost", "lost      template"),
+                ("identity_lost", "lost      title/company/date"),
+                ("identity_changed", "changed   title/company/date"),
+                ("originals_lost", "not kept  intro/tech line"),
+                ("misplaced", "misplaced under the wrong job"),
+                ("leftover", "left over old template text"),
+            ):
+                lines += [f"      {label}: {text[:100]}" for text in g.injected_lines[key]]
+        lines.append("")
 
     fc_freq = aggregate.get("failure_class_frequency", {})
     if fc_freq:

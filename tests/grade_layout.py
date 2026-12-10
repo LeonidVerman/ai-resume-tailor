@@ -44,8 +44,37 @@ if str(_SRC) not in sys.path:
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 
+from rendering.artefacts import DEFAULT_ENGINE, artefact_root, stale_reason
 from tailor.eval.layout_grader.grader import SampleGrade, _detect_pdf_method, grade_sample
-from tailor.eval.layout_grader.report import build_aggregate, compare_baseline, write_summary_txt
+from tailor.eval.layout_grader.report import (
+    build_aggregate,
+    compare_baseline,
+    format_injected_lines,
+    injected_lines_totals,
+    write_summary_txt,
+)
+
+
+def _print_content(grade: SampleGrade) -> None:
+    if grade.injected_lines:
+        print(f"  content={format_injected_lines(grade.injected_lines)}")
+    else:
+        print("  content=NOT CHECKED")
+
+
+def _print_content_totals(grades: list[SampleGrade]) -> None:
+    t = injected_lines_totals(grades)
+    not_checked = len(grades) - t["checked"]
+    print(
+        f"         content: {t['passed']}/{t['checked']} complete | "
+        f"LLM lines missing {t['missing']}/{t['expected']} | "
+        f"template lines lost {t['template_lost']}/{t['template_expected']} | "
+        f"titles/companies/dates wrong {t['identity_wrong']}/{t['identity_expected']} | "
+        f"dropped intros/tech lines not kept {t['originals_lost']}/{t['originals_expected']} | "
+        f"under the wrong job {t['misplaced']}/{t['placement_checked']} | "
+        f"old text left {t['leftover']}"
+        + (f" | {not_checked} NOT CHECKED" if not_checked else "")
+    )
 
 
 def _ev_severity(msg: str) -> int:
@@ -66,23 +95,37 @@ _SAMPLES = _TESTS / "samples"
 _CLS_DOCX_DIR = _SAMPLES / "classification" / "docx"
 _GEN_DIR = _SAMPLES / "generation"
 _RES_DOCX_DIR = _SAMPLES / "resume" / "docx"
-_REND_DOCX_DIR = _REPO / "tmp" / "artefacts" / "rendering" / "docx"
-_IR_DOCX_DIR = _REND_DOCX_DIR / "ir"
 
 # PDF-origin paths
 _CLS_PDF_DIR = _SAMPLES / "classification" / "pdf"
 _RES_PDF_DIR = _SAMPLES / "resume" / "pfd"   # note: legacy typo preserved
-_REND_PDF_DIR = _REPO / "tmp" / "artefacts" / "rendering" / "pdf"
-_IR_PDF_DIR = _REND_PDF_DIR / "ir"
 
-# Grading output paths
-_GRADE_DIR = _REPO / "tmp" / "artefacts" / "layout_grading"
-_GRADE_DOCX_DIR = _GRADE_DIR / "docx"    # DOCX-origin grade JSONs
-_GRADE_PDF_DIR = _GRADE_DIR / "pdf"      # PDF-origin grade JSONs
-_TEMPLATE_PDF_DIR = _GRADE_DIR / "template_pdf"
-# Generated PDFs for grading — kept separate per pipeline so stems don't collide
-_GRADE_DOCX_PDF_DIR = _GRADE_DIR / "generated_pdf"      # DOCX-origin generated PDFs
-_GRADE_PDF_PDF_DIR = _GRADE_DIR / "pdf_generated_pdf"   # PDF-origin generated PDFs
+
+
+def _use_engine(engine: str) -> None:
+    """Point all artefact directories at *engine*'s output."""
+    global _ENGINE, _REND_DOCX_DIR, _IR_DOCX_DIR, _REND_PDF_DIR, _IR_PDF_DIR
+    global _GRADE_DIR, _GRADE_DOCX_DIR, _GRADE_PDF_DIR, _TEMPLATE_PDF_DIR
+    global _GRADE_DOCX_PDF_DIR, _GRADE_PDF_PDF_DIR
+
+    _ENGINE = engine
+    root = artefact_root(engine)
+    _REND_DOCX_DIR = root / "rendering" / "docx"
+    _IR_DOCX_DIR = _REND_DOCX_DIR / "ir"
+    _REND_PDF_DIR = root / "rendering" / "pdf"
+    _IR_PDF_DIR = _REND_PDF_DIR / "ir"
+
+    _GRADE_DIR = root / "layout_grading"
+    _GRADE_DOCX_DIR = _GRADE_DIR / "docx"    # DOCX-origin grade JSONs
+    _GRADE_PDF_DIR = _GRADE_DIR / "pdf"      # PDF-origin grade JSONs
+    # Templates do not depend on the engine.
+    _TEMPLATE_PDF_DIR = artefact_root() / "layout_grading" / "template_pdf"
+    # Only used with --pdf-method; otherwise the PDFs made by render_samples are graded.
+    _GRADE_DOCX_PDF_DIR = _GRADE_DIR / "generated_pdf"
+    _GRADE_PDF_PDF_DIR = _GRADE_DIR / "pdf_generated_pdf"
+
+
+_use_engine(DEFAULT_ENGINE)
 
 _NUM_RE = re.compile(r"^(\d+)-")
 
@@ -231,48 +274,25 @@ def discover_pdf(filter_args: list[str] | None = None) -> tuple[list[_PDFTriple]
 # Rendering helpers
 # ---------------------------------------------------------------------------
 
-def _ensure_rendering(triple: _Triple) -> bool:
-    """Run the DOCX-origin rendering pipeline for this triple if artefacts are missing."""
-    rend_docx = _REND_DOCX_DIR / (triple.stem + ".docx")
-    ir_json = _IR_DOCX_DIR / (triple.stem + "_IR.json")
-
-    if rend_docx.exists() and ir_json.exists():
-        return True
-
-    print(f"  [render] Rendering [DOCX/{triple.prefix}] {triple.stem} …")
-    try:
-        from rendering.render_samples import main as render_main
-        rc = render_main(["--no-screenshots", "--docx-only", triple.prefix])
-        ok = rc == 0
-        if not ok:
-            print(f"  [render] FAILED (exit {rc})")
-        return ok
-    except Exception as exc:
-        print(f"  [render] ERROR: {exc}")
-        traceback.print_exc()
-        return False
+def _render_stale(source_kind: str, triples: list, rend_dir: Path) -> None:
+    """Render all samples whose artefacts are missing or not current, in one batch."""
+    stale = [
+        t.prefix for t in triples
+        if stale_reason(rend_dir / f"{t.stem}.docx", _ENGINE, source_kind)
+    ]
+    if not stale:
+        return
+    print(f"  [render] {len(stale)} {source_kind.upper()}-origin sample(s) not current - rendering ...")
+    from rendering.render_samples import main as render_main
+    render_main(["--no-screenshots", f"--{source_kind}-only", "--engine", _ENGINE, *stale])
 
 
-def _ensure_pdf_rendering(triple: _PDFTriple) -> bool:
-    """Run the PDF-origin rendering pipeline for this triple if artefacts are missing."""
-    rend_docx = _REND_PDF_DIR / (triple.stem + ".docx")
-    ir_json = _IR_PDF_DIR / (triple.stem + "_IR.json")
-
-    if rend_docx.exists() and ir_json.exists():
-        return True
-
-    print(f"  [render] Rendering [PDF/{triple.prefix}] {triple.stem} …")
-    try:
-        from rendering.render_samples import main as render_main
-        rc = render_main(["--no-screenshots", "--pdf-only", triple.prefix])
-        ok = rc == 0
-        if not ok:
-            print(f"  [render] FAILED (exit {rc})")
-        return ok
-    except Exception as exc:
-        print(f"  [render] ERROR: {exc}")
-        traceback.print_exc()
-        return False
+def _not_gradable(source_kind: str, docx: Path, ir_json: Path, no_render: bool) -> str | None:
+    """Why a sample cannot be graded, or None."""
+    reason = stale_reason(docx, _ENGINE, source_kind, allow_options=no_render)
+    if reason is None and not ir_json.exists():
+        reason = "IR not found"
+    return reason
 
 
 # ---------------------------------------------------------------------------
@@ -293,11 +313,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--no-render", action="store_true",
-        help="Skip rendering step (grade only samples with existing artefacts)"
+        help="Never render. Samples that are missing or not current are reported, not graded"
     )
     parser.add_argument(
         "--pdf-method", choices=["subprocess", "docker", "local"],
         help="PDF conversion method (auto-detected if omitted)"
+    )
+    parser.add_argument(
+        "--engine", default=DEFAULT_ENGINE, metavar="NAME",
+        help=f"Grade the output of this rendering engine (default: {DEFAULT_ENGINE})"
     )
     parser.add_argument(
         "--docx-only", action="store_true",
@@ -308,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Grade only PDF-origin samples"
     )
     args = parser.parse_args(argv)
+    _use_engine(args.engine)
 
     pdf_method = args.pdf_method or _detect_pdf_method()
     run_docx = not args.pdf_only
@@ -316,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     print("=" * 60)
     print("  grade_layout.py — deterministic layout grading")
     print("=" * 60)
+    print(f"  Engine:     {args.engine}")
     print(f"  PDF method: {pdf_method}")
     if args.docx_only:
         print("  Pipeline:   DOCX-origin only")
@@ -364,8 +390,13 @@ def main(argv: list[str] | None = None) -> int:
         set(docx_by_prefix) | set(pdf_by_prefix), key=int
     )
 
+    if not args.no_render:
+        _render_stale("docx", docx_triples, _REND_DOCX_DIR)
+        _render_stale("pdf", pdf_triples, _REND_PDF_DIR)
+
     docx_grades: list[SampleGrade] = []
     pdf_grades: list[SampleGrade] = []
+    not_graded: list[str] = []
 
     for prefix in all_prefixes:
         # ── DOCX-origin ───────────────────────────────────────────────────────
@@ -374,18 +405,15 @@ def main(argv: list[str] | None = None) -> int:
             n, stem = triple.prefix, triple.stem
             print(f"[DOCX] [{n}] {stem}")
 
-            if not args.no_render:
-                _ensure_rendering(triple)
-
             rend_docx = _REND_DOCX_DIR / (stem + ".docx")
-            rend_pdf = _GRADE_DOCX_PDF_DIR / (stem + ".pdf")
+            rend_pdf = (_GRADE_DOCX_PDF_DIR if args.pdf_method else _REND_DOCX_DIR) / (stem + ".pdf")
             template_pdf = _TEMPLATE_PDF_DIR / (stem + ".pdf")
             ir_json = _IR_DOCX_DIR / (stem + "_IR.json")
 
-            if not rend_docx.exists():
-                print(f"  SKIP — generated DOCX not found")
-            elif not ir_json.exists():
-                print(f"  SKIP — IR not found")
+            reason = _not_gradable("docx", rend_docx, ir_json, args.no_render)
+            if reason:
+                print(f"  NOT GRADED: {reason}")
+                not_graded.append(f"[DOCX] {stem}: {reason}")
             else:
                 try:
                     grade = grade_sample(
@@ -412,6 +440,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     flag = " [HARD FAIL]" if grade.hard_fail else ""
                     print(f"  score={grade.composite_score:.1f}  {grade.status}{flag}")
+                    _print_content(grade)
                     sorted_ev = sorted(grade.evidence, key=_ev_severity)[:4]
                     for ev in sorted_ev:
                         safe_ev = ev.encode("ascii", "replace").decode("ascii")
@@ -424,17 +453,14 @@ def main(argv: list[str] | None = None) -> int:
             n, stem = triple.prefix, triple.stem
             print(f"[PDF]  [{n}] {stem}")
 
-            if not args.no_render:
-                _ensure_pdf_rendering(triple)
-
             rend_docx = _REND_PDF_DIR / (stem + ".docx")
-            rend_pdf = _GRADE_PDF_PDF_DIR / (stem + ".pdf")
+            rend_pdf = (_GRADE_PDF_PDF_DIR if args.pdf_method else _REND_PDF_DIR) / (stem + ".pdf")
             ir_json = _IR_PDF_DIR / (stem + "_IR.json")
 
-            if not rend_docx.exists():
-                print(f"  SKIP — generated DOCX not found")
-            elif not ir_json.exists():
-                print(f"  SKIP — IR not found")
+            reason = _not_gradable("pdf", rend_docx, ir_json, args.no_render)
+            if reason:
+                print(f"  NOT GRADED: {reason}")
+                not_graded.append(f"[PDF] {stem}: {reason}")
             else:
                 try:
                     grade = grade_sample(
@@ -447,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
                         gen_json_path=str(triple.gen_path),
                         pdf_method=pdf_method,
                         origin="pdf",
+                        reference_docx_path=str(_RES_DOCX_DIR / (stem + ".docx")),
                     )
                 except Exception as exc:
                     print(f"  ERROR: {exc}")
@@ -461,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     flag = " [HARD FAIL]" if grade.hard_fail else ""
                     print(f"  score={grade.composite_score:.1f}  {grade.status}{flag}")
+                    _print_content(grade)
                     sorted_ev = sorted(grade.evidence, key=_ev_severity)[:4]
                     for ev in sorted_ev:
                         safe_ev = ev.encode("ascii", "replace").decode("ascii")
@@ -468,6 +496,10 @@ def main(argv: list[str] | None = None) -> int:
                     pdf_grades.append(grade)
 
     all_grades = docx_grades + pdf_grades
+    if not_graded:
+        print(f"\nNOT GRADED ({len(not_graded)}):")
+        for line in not_graded:
+            print(f"  {line}")
     if not all_grades:
         print("\nNo samples graded.")
         return 1
@@ -509,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
             f"median={docx_agg['median_score']:.1f}  "
             f"min={docx_agg['min_score']:.1f}"
         )
+        _print_content_totals(docx_grades)
     if run_pdf and pdf_grades:
         pdf_agg = build_aggregate(pdf_grades)
         print(
@@ -522,6 +555,7 @@ def main(argv: list[str] | None = None) -> int:
             f"median={pdf_agg['median_score']:.1f}  "
             f"min={pdf_agg['min_score']:.1f}"
         )
+        _print_content_totals(pdf_grades)
     if run_docx and run_pdf and docx_grades and pdf_grades:
         print(
             f"  [ALL]  {aggregate['pass_count']} PASS | "
@@ -537,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  PDF grades  -> {_GRADE_PDF_DIR}/")
 
     n_fail = aggregate["fail_count"] + aggregate["hard_fail_count"]
-    return 1 if n_fail > 0 else 0
+    return 1 if n_fail > 0 or not_graded else 0
 
 
 if __name__ == "__main__":
