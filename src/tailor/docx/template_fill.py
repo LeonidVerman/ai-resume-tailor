@@ -254,6 +254,16 @@ def read_docx(file_path):
     return "\n".join([p.text for p in doc.paragraphs])
 
 
+def has_experience_section(template_path) -> bool:
+    """True when the compiler finds an experience section in the DOCX template."""
+    from tailor.compiler.docx_parser import parse_docx
+    try:
+        parsed = parse_docx(template_path)
+        return any(s.semantic_type == "experience" for s in parsed.sections)
+    except Exception:
+        return False
+
+
 def save_doc_from_template(template_path, output_path, new_text, classification=None):
     """Render a tailored DOCX from a master resume template and LLM output text.
 
@@ -274,16 +284,8 @@ def save_doc_from_template(template_path, output_path, new_text, classification=
     """
     new_text = _sanitize_xml_text(new_text)
 
-    # Detect whether this is a resume (has an experience section) or a cover letter.
-    # We inspect the template quickly before deciding which path to take.
-    from tailor.compiler.docx_parser import parse_docx
-    try:
-        parsed = parse_docx(template_path)
-        has_experience = any(s.semantic_type == "experience" for s in parsed.sections)
-    except Exception:
-        has_experience = False
-
-    if has_experience:
+    # A template with an experience section is a resume, otherwise a cover letter.
+    if has_experience_section(template_path):
         from tailor.compiler.pipeline import compile_resume
         return compile_resume(template_path, new_text, output_path, classification=classification)
     else:

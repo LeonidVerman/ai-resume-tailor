@@ -308,8 +308,7 @@ class GenerationService:
                     resume.id, resume.source_file_url,
                 )
                 try:
-                    from tailor.compiler.pdf_parser import parse_pdf
-                    template_ir_dict = parse_pdf(raw_bytes).to_dict()
+                    template_ir_dict = rendering_svc.parse_pdf_template(raw_bytes)
                 except Exception as exc:
                     raise RuntimeError(
                         f"Resume id={resume.id} is a PDF that could not be parsed "

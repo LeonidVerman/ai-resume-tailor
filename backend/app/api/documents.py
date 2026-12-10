@@ -297,8 +297,7 @@ def _render_docx_fallback(doc, part: str, text: str, db) -> bytes:
                 elif resume.source_file_url:
                     raw = _storage_svc().get_bytes(resume.source_file_url)
                     if raw[:4] == b'%PDF':
-                        from tailor.compiler.pdf_parser import parse_pdf
-                        template_ir_dict = parse_pdf(raw).to_dict()
+                        template_ir_dict = svc.parse_pdf_template(raw)
                     else:
                         template_bytes = raw
         except Exception as exc:
