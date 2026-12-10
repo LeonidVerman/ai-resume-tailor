@@ -161,7 +161,37 @@ def run_pipeline_pdf2docx(
     return docx_out, pdf_out
 
 
+def run_pipeline_frames(
+    source_pdf_path: str,
+    run_dir: str,
+    lo_method: str = "subprocess",
+) -> tuple[str, str]:
+    """Experimental: PDF→frame-per-line DOCX (tailor.eval.frames_renderer)→PDF.
+
+    Same contract as ``run_pipeline``.
+    """
+    from tailor.docx.pdf import docx_to_pdf
+    from tailor.eval.frames_renderer import pdf_to_frames_docx
+
+    stem = Path(source_pdf_path).stem
+    docx_out = os.path.join(run_dir, f"{stem}.docx")
+    pdf_out = os.path.join(run_dir, f"{stem}.pdf")
+
+    pdf_to_frames_docx(Path(source_pdf_path).read_bytes(), docx_out)
+    if not os.path.exists(docx_out):
+        raise RuntimeError(f"frames renderer did not produce a DOCX at {docx_out}")
+
+    docx_to_pdf(docx_out, method=lo_method)
+    generated_pdf = os.path.splitext(docx_out)[0] + ".pdf"
+    if not os.path.exists(generated_pdf):
+        raise RuntimeError(f"docx_to_pdf did not produce a PDF at {generated_pdf}")
+    if generated_pdf != pdf_out:
+        shutil.move(generated_pdf, pdf_out)
+    return docx_out, pdf_out
+
+
 RENDERERS = {
     "current": run_pipeline,
     "pdf2docx": run_pipeline_pdf2docx,
+    "frames": run_pipeline_frames,
 }

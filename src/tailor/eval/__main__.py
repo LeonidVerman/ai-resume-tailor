@@ -315,8 +315,9 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         help="LibreOffice DOCX→PDF method (default: subprocess)",
     )
     p.add_argument(
-        "--renderer", default="current", choices=["current", "pdf2docx"],
-        help="PDF→DOCX renderer: 'current' (IR + compiler) or experimental 'pdf2docx'",
+        "--renderer", default="current", choices=["current", "pdf2docx", "frames"],
+        help="PDF→DOCX renderer: 'current' (IR + compiler), or experimental "
+             "'pdf2docx' / 'frames' (frame-per-line, tailor.eval.frames_renderer)",
     )
     p.add_argument(
         "--include-all", action="store_true",
