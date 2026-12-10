@@ -2,9 +2,13 @@
 
 Two entry points:
 - compile_resume(template_path, llm_text, output_path) — DOCX template on disk
-- compile_resume_from_ir(template_ir, llm_text, output_path) — deserialized IR
+- compile_resume_from_ir(template_ir, llm_text, output_path) — pre-parsed IR
   (used for PDF-sourced resumes; template_path is the CLI default DOCX for
    page geometry / style inheritance only).
+- compile_resume_from_pdf(pdf_path, llm_text, output_path) — parse_pdf +
+  compile_resume_from_ir.  All PDF post-parse stages live in
+  compile_resume_from_ir so the SaaS path (IR loaded from the DB) and the
+  CLI / test path (fresh parse) share one code path (issue #160).
 
 Both entry points accept an optional *classification* (ClassificationOutput)
 that constrains how apply_tailored updates section content.  When None the
@@ -77,11 +81,16 @@ def compile_resume_from_ir(
     output_path: str,
     style_template_path: str,
     classification: "ClassificationOutput | None" = None,
-) -> None:
+) -> ResumeDocument:
     """Apply *llm_text* to a pre-parsed *template_ir* and render to *output_path*.
 
-    Used for PDF-sourced resumes where the template IR was serialized at upload
-    time and stored in the database.
+    Used for PDF-sourced resumes.  The IR may come straight from ``parse_pdf``
+    (CLI, rendering harness, evaluator) or from ``ResumeDocument.from_dict``
+    on the JSON stored in the database at upload time (SaaS).  Every
+    post-parse stage (container semantics, render-mode classification,
+    footer capture, colour clearing, bullet/heading normalisation, column
+    re-sort, ...) runs here so both origins render identically (issue #160).
+    Stages only read fields that survive ``to_dict``/``from_dict``.
 
     Parameters
     ----------
@@ -105,9 +114,245 @@ def compile_resume_from_ir(
     ValueError
         If section/role anchors in the LLM output don't match the template IR.
     """
+    log.debug(
+        "TABLE_LAYOUT_MODE_DETECTED: mode=%r column_split_x=%s section_row_table=%s",
+        template_ir.layout.table_layout_mode,
+        template_ir.layout.column_split_x,
+        template_ir.layout.section_row_table,
+    )
+    # Infer container semantics: annotates each section with a container_type
+    # (rewriteable_region, preserve_region, independent_vertical_stack, etc.)
+    # and returns a ContainerTree for renderer + diagnostic consumption.
+    from tailor.compiler.container_semantics import infer_container_semantics
+    _container_tree = infer_container_semantics(template_ir)
+    log.debug(
+        "CONTAINER_SEMANTICS: mode=%r containers=%d sections_annotated=%d",
+        _container_tree.document_mode,
+        len(_container_tree.containers),
+        sum(1 for s in template_ir.sections if s.container_type),
+    )
+    # Remove contact/footer items (phone, email) that landed in role bullets on
+    # single-page PDFs — they would otherwise become LLM bullet archetypes and
+    # produce wrong size, indent, and italic on generated bullets.
+    _strip_template_footer_bullets(template_ir)
+
+    # Capture footer paras BEFORE apply_tailored replaces section content.
+    # These are body paragraphs that carry a dark background_color (detected as
+    # a footer band via pixel sampling in parse_pdf).  apply_tailored replaces
+    # section body content with LLM output, so footer paras would otherwise be lost.
+    _footer_bg = template_ir.layout.footer_bg_color
+    if _footer_bg:
+        _LIGHT = frozenset(("ffffff", "fefefe", "f8f8f8"))
+        _footer_paras = []
+        for _sec in template_ir.sections:
+            for _pm in _sec.body_paras:
+                _pp = _pm.paragraph_profile
+                if _pp and _pp.background_color and _pp.background_color not in _LIGHT:
+                    _footer_paras.append(_pm)
+        template_ir.footer_paras = _footer_paras
+
+    # Classify section render modes from template_ir geometry BEFORE apply_tailored
+    # replaces body_paras (which carry the column_id and x/width info).
+    # Modes: FULL_WIDTH (body spans both columns), PARALLEL_BODY (left+right content),
+    # SINGLE_COLUMN (default).
+    if template_ir.layout.column_split_x is not None:
+        for _sec in template_ir.sections:
+            _sec.render_mode = _classify_section_render_mode(_sec, template_ir.layout)
+            log.debug(
+                "SECTION_RENDER_MODE sec=%r mode=%s body_paras=%d",
+                _sec.title, _sec.render_mode, len(_sec.body_paras),
+            )
+
+    # Preserve right-column body_paras for PARALLEL_BODY sections so they can be
+    # re-injected into updated after apply_tailored replaces section content.
+    # apply_tailored clears redistributed right-column body_paras for experience
+    # sections (replacing them with LLM content), so this is the only place to
+    # capture them before they are lost.
+    _parallel_right_paras: "dict[str, list]" = {}
+    for _sec in template_ir.sections:
+        if _sec.render_mode == "PARALLEL_BODY":
+            _rp = [
+                pm for pm in _sec.body_paras
+                if pm.paragraph_profile and pm.paragraph_profile.column_id == "right"
+            ]
+            if _rp:
+                _parallel_right_paras[_sec.title] = _rp
+
+    # Capture footer items from PARALLEL_BODY sections when footer_bg_color was not
+    # detected by pixel-sampling.  Body paras at the very bottom of the page (y > 90%
+    # of page height) that were redistributed into section body_paras by the parser
+    # belong to the footer band and should be rendered there, not in section content.
+    _parallel_footer_items: "list" = []
+    _footer_y_thresh = (
+        template_ir.layout.page_height_pt * 0.90
+        if template_ir.layout.page_height_pt else None
+    )
+    if (
+        _footer_y_thresh is not None
+        and template_ir.layout.column_split_x is not None
+        and not template_ir.layout.footer_bg_color
+        and template_ir.layout.header_bg_color
+    ):
+        for _sec in template_ir.sections:
+            for _pm in _sec.body_paras:
+                _pp = _pm.paragraph_profile
+                if _pp and _pp.y_pt > _footer_y_thresh:
+                    _parallel_footer_items.append(_pm)
+        if _parallel_footer_items:
+            log.debug(
+                "FOOTER_DETECTED items=%d y_thresh=%.1f bg_from_header=%s",
+                len(_parallel_footer_items),
+                _footer_y_thresh,
+                template_ir.layout.header_bg_color,
+            )
+
     llm_sections = parse_llm_output(llm_text)
-    llm_sections = apply_layout_fitting(template_ir, llm_sections)
+    llm_sections = apply_layout_fitting(template_ir, llm_sections, skip_compaction=True)
     updated = apply_tailored(template_ir, llm_sections, classification=classification)
+
+    # Catastrophic parse failure guard: when the parser found 0 sections but
+    # dumped 30+ paragraphs into header_paras (e.g. date-annotated single-column
+    # layouts where section boundaries were not detected), trim header_paras to
+    # the true header area (name + contact block near page top) and switch to
+    # single-column rendering so LLM-generated sections render cleanly.
+    _catastrophic_parse = (
+        len(template_ir.sections) == 0
+        and len(template_ir.header_paras) > 30
+    )
+    if _catastrophic_parse:
+        _TRUE_HDR_Y_MAX = 150.0  # pt — keeps name + contact, discards section headings
+        updated.header_paras = [
+            hp for hp in updated.header_paras
+            if not hp.paragraph_profile
+            or hp.paragraph_profile.y_pt is None
+            or hp.paragraph_profile.y_pt < _TRUE_HDR_Y_MAX
+        ]
+        # Force single-column rendering: two-col path would create a wrong-width
+        # left column and duplicate old template content from bloated header_paras.
+        updated.layout.column_split_x = None
+        log.debug(
+            "CATASTROPHIC_PARSE_FALLBACK: trimmed header_paras=%d forced single-col",
+            len(updated.header_paras),
+        )
+
+    # Re-inject footer paras if they were lost during apply_tailored
+    if template_ir.footer_paras and not updated.footer_paras:
+        updated.footer_paras = list(template_ir.footer_paras)
+
+    # Copy render modes from template_ir to updated (lost during apply_tailored).
+    # Match by normalized title; unmatched sections (LLM-injected) stay None.
+    _template_modes = {s.title.strip().lower(): s.render_mode for s in template_ir.sections}
+    for _sec in updated.sections:
+        if _sec.render_mode is None:
+            _sec.render_mode = _template_modes.get(_sec.title.strip().lower())
+
+    # Clear PDF-extracted text colors from all content paragraphs before rendering.
+    _clear_pdf_content_colors(updated)
+    # For two-column templates with a full-width header: move the LLM-injected
+    # Professional Summary body into header_paras so it renders above the table.
+    _inject_llm_summary_into_header(updated)
+    # Merge extra LLM skills section into an existing section's skills sub-block
+    # (e.g. "SKILLS & ABILITIES" inside a CONTACT section body) so the skills
+    # content appears in the correct place rather than as a separate banner.
+    _inject_skills_into_section_body(updated)
+    # Remove orphan sections and clear stale body_paras for sections with roles.
+    # NOTE: this clears body_paras for experience sections to avoid double-rendering.
+    # The PARALLEL_BODY right-para re-injection runs AFTER this call.
+    _remove_orphan_subsections(updated)
+
+    # Re-inject right-column paras for PARALLEL_BODY sections after _remove_orphan_subsections
+    # has cleared body_paras for experience sections.  The original right-column content
+    # (redistributed by _redistribute_parallel_body in the parser) is re-attached so the
+    # renderer can place it in the right cell of the two-column body row.
+    # Footer items (y > 90% of page) are excluded — they go into footer_paras instead.
+    _footer_ids: "frozenset[int]" = frozenset(id(pm) for pm in _parallel_footer_items)
+    for _sec in updated.sections:
+        if _sec.render_mode == "PARALLEL_BODY" and _sec.title in _parallel_right_paras:
+            _has_right = any(
+                pm.paragraph_profile and pm.paragraph_profile.column_id == "right"
+                for pm in _sec.body_paras
+            )
+            if not _has_right:
+                _non_footer = [
+                    pm for pm in _parallel_right_paras[_sec.title]
+                    if id(pm) not in _footer_ids
+                ]
+                _sec.body_paras.extend(_non_footer)
+
+    # Restore footer band: store captured footer items in footer_paras and set the
+    # footer background color using the header dark color as a fallback.
+    if _parallel_footer_items and not updated.footer_paras:
+        updated.footer_paras = _parallel_footer_items
+        if not updated.layout.footer_bg_color and updated.layout.header_bg_color:
+            updated.layout.footer_bg_color = updated.layout.header_bg_color
+    # Move extra LLM sections (e.g. Professional Summary) out of the left sidebar
+    # column for two-column PDF templates that have no matching left-column section.
+    _fix_extra_left_sections(template_ir, updated)
+    # Normalize bullet font size and italic within each section so all bullets
+    # share the same style regardless of which archetype was used for cloning.
+    _normalize_bullet_styles(updated)
+    # Apply the template's section-heading capitalisation convention to LLM-injected
+    # sections (e.g. 'Technical Skills' → 'TECHNICAL SKILLS' when all template
+    # section headings are ALL-CAPS).
+    _apply_heading_case_convention(updated)
+    # Apply the template's role-header capitalisation to LLM-updated role entries
+    # (e.g. if template uses ALL CAPS roles, keep that convention in the output).
+    _apply_role_header_case_convention(template_ir, updated)
+
+    # Re-sort sections by column for PDF two-column documents.
+    # Done AFTER _fix_extra_left_sections so LLM-injected extra sections (e.g.
+    # Technical Skills) already have col_id="right" and sort correctly after
+    # the template's left-column sections rather than interleaving with them.
+    #
+    # We use a STABLE sort on col_order only (left=1 before right=2) so that
+    # the within-column order from apply_tailored is preserved.  Sorting by
+    # y_top_pt was incorrect for multi-page PDFs where page-relative y values
+    # are not monotone across the full document (a section at the top of page 2
+    # has a smaller y than a section at the bottom of page 1, causing page 2
+    # sections to sort before page 1 sections in the same column).
+    if (
+        updated.source_kind == "pdf"
+        and updated.layout.column_split_x is not None
+    ):
+        from tailor.compiler.models import ParaModel as _ParaModel  # local import
+
+        def _sec_col_key(sec) -> int:
+            pp = sec.heading.paragraph_profile
+            return (
+                1 if (pp and pp.column_id == "left")
+                else 2 if (pp and pp.column_id == "right")
+                else 0
+            )
+
+        updated.sections.sort(key=_sec_col_key)  # Python sort is stable
+
+        if not updated.layout.section_row_table:
+            # Re-order all_paras to reflect the new section order while preserving
+            # each para's existing position within its section.  Rebuilding from
+            # scratch would add body_paras that apply_tailored excluded, causing
+            # duplicate content.  Instead we map each existing para to its section
+            # index (post-sort) and use its original all_paras position as tiebreaker.
+            sec_order: "dict[int, int]" = {}
+            for si, sec in enumerate(updated.sections):
+                sec_order[id(sec.heading)] = si
+                for pm in sec.body_paras:
+                    sec_order[id(pm)] = si
+                for role in sec.roles:
+                    for pm in [role.header, *role.header_extra, *role.meta_lines, *role.bullets]:
+                        sec_order[id(pm)] = si
+
+            # Use first-occurrence position: if the same PM object appears twice
+            # (aliased role headers), the later occurrence must not overwrite the
+            # earlier position, which would place the header after its own bullets.
+            orig_pos: "dict[int, int]" = {}
+            for _i, _pm in enumerate(updated.all_paras):
+                if id(_pm) not in orig_pos:
+                    orig_pos[id(_pm)] = _i
+
+            updated.all_paras.sort(
+                key=lambda pm: (sec_order.get(id(pm), -1), orig_pos.get(id(pm), 0))
+            )
+
     render_docx(updated, style_template_path, output_path)
     log.debug(
         "compile_resume_from_ir: %d sections, %d total paras → %s",
@@ -1344,251 +1589,21 @@ def compile_resume_from_pdf(
 ) -> ResumeDocument:
     """Parse *pdf_path* directly into IR, apply *llm_text*, render to *output_path*.
 
+    Thin wrapper: ``parse_pdf`` + :func:`compile_resume_from_ir`.  Every
+    post-parse stage lives in ``compile_resume_from_ir`` so the CLI, the
+    rendering harness and the SaaS path (which loads the IR from the database)
+    execute one code path by construction (issue #160).
+
     *style_template_path* must be a DOCX file used only for page geometry.
     """
     from tailor.compiler.pdf_parser import parse_pdf
 
     with open(pdf_path, "rb") as f:
         template_ir = parse_pdf(f.read())
-    log.debug(
-        "TABLE_LAYOUT_MODE_DETECTED: mode=%r column_split_x=%s section_row_table=%s",
-        template_ir.layout.table_layout_mode,
-        template_ir.layout.column_split_x,
-        template_ir.layout.section_row_table,
+    return compile_resume_from_ir(
+        template_ir=template_ir,
+        llm_text=llm_text,
+        output_path=output_path,
+        style_template_path=style_template_path,
+        classification=classification,
     )
-    # Infer container semantics: annotates each section with a container_type
-    # (rewriteable_region, preserve_region, independent_vertical_stack, etc.)
-    # and returns a ContainerTree for renderer + diagnostic consumption.
-    from tailor.compiler.container_semantics import infer_container_semantics
-    _container_tree = infer_container_semantics(template_ir)
-    log.debug(
-        "CONTAINER_SEMANTICS: mode=%r containers=%d sections_annotated=%d",
-        _container_tree.document_mode,
-        len(_container_tree.containers),
-        sum(1 for s in template_ir.sections if s.container_type),
-    )
-    # Remove contact/footer items (phone, email) that landed in role bullets on
-    # single-page PDFs — they would otherwise become LLM bullet archetypes and
-    # produce wrong size, indent, and italic on generated bullets.
-    _strip_template_footer_bullets(template_ir)
-
-    # Capture footer paras BEFORE apply_tailored replaces section content.
-    # These are body paragraphs that carry a dark background_color (detected as
-    # a footer band via pixel sampling in parse_pdf).  apply_tailored replaces
-    # section body content with LLM output, so footer paras would otherwise be lost.
-    _footer_bg = template_ir.layout.footer_bg_color
-    if _footer_bg:
-        _LIGHT = frozenset(("ffffff", "fefefe", "f8f8f8"))
-        _footer_paras = []
-        for _sec in template_ir.sections:
-            for _pm in _sec.body_paras:
-                _pp = _pm.paragraph_profile
-                if _pp and _pp.background_color and _pp.background_color not in _LIGHT:
-                    _footer_paras.append(_pm)
-        template_ir.footer_paras = _footer_paras
-
-    # Classify section render modes from template_ir geometry BEFORE apply_tailored
-    # replaces body_paras (which carry the column_id and x/width info).
-    # Modes: FULL_WIDTH (body spans both columns), PARALLEL_BODY (left+right content),
-    # SINGLE_COLUMN (default).
-    if template_ir.layout.column_split_x is not None:
-        for _sec in template_ir.sections:
-            _sec.render_mode = _classify_section_render_mode(_sec, template_ir.layout)
-            log.debug(
-                "SECTION_RENDER_MODE sec=%r mode=%s body_paras=%d",
-                _sec.title, _sec.render_mode, len(_sec.body_paras),
-            )
-
-    # Preserve right-column body_paras for PARALLEL_BODY sections so they can be
-    # re-injected into updated after apply_tailored replaces section content.
-    # apply_tailored clears redistributed right-column body_paras for experience
-    # sections (replacing them with LLM content), so this is the only place to
-    # capture them before they are lost.
-    _parallel_right_paras: "dict[str, list]" = {}
-    for _sec in template_ir.sections:
-        if _sec.render_mode == "PARALLEL_BODY":
-            _rp = [
-                pm for pm in _sec.body_paras
-                if pm.paragraph_profile and pm.paragraph_profile.column_id == "right"
-            ]
-            if _rp:
-                _parallel_right_paras[_sec.title] = _rp
-
-    # Capture footer items from PARALLEL_BODY sections when footer_bg_color was not
-    # detected by pixel-sampling.  Body paras at the very bottom of the page (y > 90%
-    # of page height) that were redistributed into section body_paras by the parser
-    # belong to the footer band and should be rendered there, not in section content.
-    _parallel_footer_items: "list" = []
-    _footer_y_thresh = (
-        template_ir.layout.page_height_pt * 0.90
-        if template_ir.layout.page_height_pt else None
-    )
-    if (
-        _footer_y_thresh is not None
-        and template_ir.layout.column_split_x is not None
-        and not template_ir.layout.footer_bg_color
-        and template_ir.layout.header_bg_color
-    ):
-        for _sec in template_ir.sections:
-            for _pm in _sec.body_paras:
-                _pp = _pm.paragraph_profile
-                if _pp and _pp.y_pt > _footer_y_thresh:
-                    _parallel_footer_items.append(_pm)
-        if _parallel_footer_items:
-            log.debug(
-                "FOOTER_DETECTED items=%d y_thresh=%.1f bg_from_header=%s",
-                len(_parallel_footer_items),
-                _footer_y_thresh,
-                template_ir.layout.header_bg_color,
-            )
-
-    llm_sections = parse_llm_output(llm_text)
-    llm_sections = apply_layout_fitting(template_ir, llm_sections, skip_compaction=True)
-    updated = apply_tailored(template_ir, llm_sections, classification=classification)
-
-    # Catastrophic parse failure guard: when the parser found 0 sections but
-    # dumped 30+ paragraphs into header_paras (e.g. date-annotated single-column
-    # layouts where section boundaries were not detected), trim header_paras to
-    # the true header area (name + contact block near page top) and switch to
-    # single-column rendering so LLM-generated sections render cleanly.
-    _catastrophic_parse = (
-        len(template_ir.sections) == 0
-        and len(template_ir.header_paras) > 30
-    )
-    if _catastrophic_parse:
-        _TRUE_HDR_Y_MAX = 150.0  # pt — keeps name + contact, discards section headings
-        updated.header_paras = [
-            hp for hp in updated.header_paras
-            if not hp.paragraph_profile
-            or hp.paragraph_profile.y_pt is None
-            or hp.paragraph_profile.y_pt < _TRUE_HDR_Y_MAX
-        ]
-        # Force single-column rendering: two-col path would create a wrong-width
-        # left column and duplicate old template content from bloated header_paras.
-        updated.layout.column_split_x = None
-        log.debug(
-            "CATASTROPHIC_PARSE_FALLBACK: trimmed header_paras=%d forced single-col",
-            len(updated.header_paras),
-        )
-
-    # Re-inject footer paras if they were lost during apply_tailored
-    if template_ir.footer_paras and not updated.footer_paras:
-        updated.footer_paras = list(template_ir.footer_paras)
-
-    # Copy render modes from template_ir to updated (lost during apply_tailored).
-    # Match by normalized title; unmatched sections (LLM-injected) stay None.
-    _template_modes = {s.title.strip().lower(): s.render_mode for s in template_ir.sections}
-    for _sec in updated.sections:
-        if _sec.render_mode is None:
-            _sec.render_mode = _template_modes.get(_sec.title.strip().lower())
-
-    # Clear PDF-extracted text colors from all content paragraphs before rendering.
-    _clear_pdf_content_colors(updated)
-    # For two-column templates with a full-width header: move the LLM-injected
-    # Professional Summary body into header_paras so it renders above the table.
-    _inject_llm_summary_into_header(updated)
-    # Merge extra LLM skills section into an existing section's skills sub-block
-    # (e.g. "SKILLS & ABILITIES" inside a CONTACT section body) so the skills
-    # content appears in the correct place rather than as a separate banner.
-    _inject_skills_into_section_body(updated)
-    # Remove orphan sections and clear stale body_paras for sections with roles.
-    # NOTE: this clears body_paras for experience sections to avoid double-rendering.
-    # The PARALLEL_BODY right-para re-injection runs AFTER this call.
-    _remove_orphan_subsections(updated)
-
-    # Re-inject right-column paras for PARALLEL_BODY sections after _remove_orphan_subsections
-    # has cleared body_paras for experience sections.  The original right-column content
-    # (redistributed by _redistribute_parallel_body in the parser) is re-attached so the
-    # renderer can place it in the right cell of the two-column body row.
-    # Footer items (y > 90% of page) are excluded — they go into footer_paras instead.
-    _footer_ids: "frozenset[int]" = frozenset(id(pm) for pm in _parallel_footer_items)
-    for _sec in updated.sections:
-        if _sec.render_mode == "PARALLEL_BODY" and _sec.title in _parallel_right_paras:
-            _has_right = any(
-                pm.paragraph_profile and pm.paragraph_profile.column_id == "right"
-                for pm in _sec.body_paras
-            )
-            if not _has_right:
-                _non_footer = [
-                    pm for pm in _parallel_right_paras[_sec.title]
-                    if id(pm) not in _footer_ids
-                ]
-                _sec.body_paras.extend(_non_footer)
-
-    # Restore footer band: store captured footer items in footer_paras and set the
-    # footer background color using the header dark color as a fallback.
-    if _parallel_footer_items and not updated.footer_paras:
-        updated.footer_paras = _parallel_footer_items
-        if not updated.layout.footer_bg_color and updated.layout.header_bg_color:
-            updated.layout.footer_bg_color = updated.layout.header_bg_color
-    # Move extra LLM sections (e.g. Professional Summary) out of the left sidebar
-    # column for two-column PDF templates that have no matching left-column section.
-    _fix_extra_left_sections(template_ir, updated)
-    # Normalize bullet font size and italic within each section so all bullets
-    # share the same style regardless of which archetype was used for cloning.
-    _normalize_bullet_styles(updated)
-    # Apply the template's section-heading capitalisation convention to LLM-injected
-    # sections (e.g. 'Technical Skills' → 'TECHNICAL SKILLS' when all template
-    # section headings are ALL-CAPS).
-    _apply_heading_case_convention(updated)
-    # Apply the template's role-header capitalisation to LLM-updated role entries
-    # (e.g. if template uses ALL CAPS roles, keep that convention in the output).
-    _apply_role_header_case_convention(template_ir, updated)
-
-    # Re-sort sections by column for PDF two-column documents.
-    # Done AFTER _fix_extra_left_sections so LLM-injected extra sections (e.g.
-    # Technical Skills) already have col_id="right" and sort correctly after
-    # the template's left-column sections rather than interleaving with them.
-    #
-    # We use a STABLE sort on col_order only (left=1 before right=2) so that
-    # the within-column order from apply_tailored is preserved.  Sorting by
-    # y_top_pt was incorrect for multi-page PDFs where page-relative y values
-    # are not monotone across the full document (a section at the top of page 2
-    # has a smaller y than a section at the bottom of page 1, causing page 2
-    # sections to sort before page 1 sections in the same column).
-    if (
-        updated.source_kind == "pdf"
-        and updated.layout.column_split_x is not None
-    ):
-        from tailor.compiler.models import ParaModel as _ParaModel  # local import
-
-        def _sec_col_key(sec) -> int:
-            pp = sec.heading.paragraph_profile
-            return (
-                1 if (pp and pp.column_id == "left")
-                else 2 if (pp and pp.column_id == "right")
-                else 0
-            )
-
-        updated.sections.sort(key=_sec_col_key)  # Python sort is stable
-
-        if not updated.layout.section_row_table:
-            # Re-order all_paras to reflect the new section order while preserving
-            # each para's existing position within its section.  Rebuilding from
-            # scratch would add body_paras that apply_tailored excluded, causing
-            # duplicate content.  Instead we map each existing para to its section
-            # index (post-sort) and use its original all_paras position as tiebreaker.
-            sec_order: "dict[int, int]" = {}
-            for si, sec in enumerate(updated.sections):
-                sec_order[id(sec.heading)] = si
-                for pm in sec.body_paras:
-                    sec_order[id(pm)] = si
-                for role in sec.roles:
-                    for pm in [role.header, *role.header_extra, *role.meta_lines, *role.bullets]:
-                        sec_order[id(pm)] = si
-
-            # Use first-occurrence position: if the same PM object appears twice
-            # (aliased role headers), the later occurrence must not overwrite the
-            # earlier position, which would place the header after its own bullets.
-            orig_pos: "dict[int, int]" = {}
-            for _i, _pm in enumerate(updated.all_paras):
-                if id(_pm) not in orig_pos:
-                    orig_pos[id(_pm)] = _i
-
-            updated.all_paras.sort(
-                key=lambda pm: (sec_order.get(id(pm), -1), orig_pos.get(id(pm), 0))
-            )
-
-    render_docx(updated, style_template_path, output_path)
-    return updated
-

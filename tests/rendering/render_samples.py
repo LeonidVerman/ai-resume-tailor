@@ -34,6 +34,7 @@ Usage:
   python tests/rendering/render_samples.py            # all matched pairs
   python tests/rendering/render_samples.py 1          # sample with prefix 1
   python tests/rendering/render_samples.py 1-Leonid   # match by filename fragment
+  python tests/rendering/render_samples.py --roundtrip --pdf-only   # SaaS-shaped: IR -> JSON -> IR -> render
 """
 from __future__ import annotations
 
@@ -252,7 +253,8 @@ def _generate_screenshot(
 # ---------------------------------------------------------------------------
 
 def _compile_sample(pair: SamplePair, verbose: bool = True,
-                    timeline_v2_disabled: bool = False) -> _Compiled | None:
+                    timeline_v2_disabled: bool = False,
+                    roundtrip: bool = False) -> _Compiled | None:
     """Stages 1–5a: load JSON, compile DOCX, save IR.  Returns None on failure."""
     tag = f"[{pair.prefix}/{pair.source_kind.upper()}]"
 
@@ -351,18 +353,34 @@ def _compile_sample(pair: SamplePair, verbose: bool = True,
                     classification=classification,
                 )
             else:  # pdf
-                from tailor.compiler.pipeline import compile_resume_from_pdf
                 style_docx = _RES_DOCX_DIR / (stem + ".docx")
                 if not style_docx.exists():
                     print(f"{tag} SKIP — no companion DOCX style template for {stem!r}")
                     return None
-                updated = compile_resume_from_pdf(
-                    pdf_path=str(pair.resume_path),
-                    llm_text=llm_text,
-                    output_path=str(out_docx),
-                    style_template_path=str(style_docx),
-                    classification=classification,
-                )
+                if roundtrip:
+                    # SaaS-shaped path: parse → to_dict → JSON → from_dict →
+                    # compile_resume_from_ir, exercising the DB serialisation
+                    # boundary (issue #160; would have caught the #158 family).
+                    from tailor.compiler.models import ResumeDocument
+                    from tailor.compiler.pdf_parser import parse_pdf
+                    from tailor.compiler.pipeline import compile_resume_from_ir
+                    _ir_dict = json.loads(json.dumps(parse_pdf(pair.resume_path.read_bytes()).to_dict()))
+                    updated = compile_resume_from_ir(
+                        template_ir=ResumeDocument.from_dict(_ir_dict),
+                        llm_text=llm_text,
+                        output_path=str(out_docx),
+                        style_template_path=str(style_docx),
+                        classification=classification,
+                    )
+                else:
+                    from tailor.compiler.pipeline import compile_resume_from_pdf
+                    updated = compile_resume_from_pdf(
+                        pdf_path=str(pair.resume_path),
+                        llm_text=llm_text,
+                        output_path=str(out_docx),
+                        style_template_path=str(style_docx),
+                        classification=classification,
+                    )
         finally:
             if timeline_v2_disabled:
                 from tailor.compiler.docx_renderer import _set_timeline_row_table_v2
@@ -554,6 +572,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Render only DOCX-origin samples.")
     parser.add_argument("--pdf-only", action="store_true", default=False,
                         help="Render only PDF-origin samples.")
+    parser.add_argument("--roundtrip", action="store_true", default=False,
+                        help="PDF-origin samples: serialise the parsed IR to JSON and back "
+                             "before rendering (the SaaS DB path) instead of rendering the "
+                             "fresh parse.")
     parser.add_argument("--no-timeline-v2", dest="disable_timeline_v2",
                         action="store_true", default=False,
                         help="Disable the v2 timeline table renderer (kill switch). "
@@ -581,6 +603,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("  Screenshots: OFF")
     print(f"  TIMELINE_V2: {'DISABLED (--no-timeline-v2)' if timeline_v2_disabled else 'auto (on for eligible templates)'}")
+    if args.roundtrip:
+        print("  PDF IR: JSON round-trip (parse -> to_dict -> from_dict -> render)")
 
     try:
         pairs, skips = discover(filter_arg)
@@ -616,7 +640,8 @@ def main(argv: list[str] | None = None) -> int:
     compiled_list: list[_Compiled] = []
     for pair in pairs:
         c = _compile_sample(pair, verbose=True,
-                            timeline_v2_disabled=timeline_v2_disabled)
+                            timeline_v2_disabled=timeline_v2_disabled,
+                            roundtrip=args.roundtrip)
         if c:
             compiled_list.append(c)
         else:
