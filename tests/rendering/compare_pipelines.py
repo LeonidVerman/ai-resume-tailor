@@ -44,8 +44,12 @@ _SRC = _REPO / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-_REND_DOCX_DIR = _REPO / "tmp" / "artefacts" / "rendering" / "docx"
-_REND_PDF_DIR  = _REPO / "tmp" / "artefacts" / "rendering" / "pdf"
+sys.path.insert(0, str(Path(__file__).parent))
+from artefacts import DEFAULT_ENGINE, artefact_root, stale_reason  # noqa: E402
+
+_ENGINE = DEFAULT_ENGINE
+_REND_DOCX_DIR = artefact_root() / "rendering" / "docx"
+_REND_PDF_DIR  = artefact_root() / "rendering" / "pdf"
 
 _NUM_RE = re.compile(r"^(\d+)-")
 
@@ -340,11 +344,18 @@ def main(argv: list[str] | None = None) -> int:
         "filter", nargs="*",
         help="Numeric prefix(es) or filename fragment(s) to narrow scope",
     )
+    parser.add_argument("--engine", default=DEFAULT_ENGINE, metavar="NAME",
+                        help=f"Compare the output of this rendering engine (default: {DEFAULT_ENGINE})")
     parser.add_argument("-h", "--help", action="help")
 
     # parse_known_args: silently ignore flags that belong to other scripts
     # when this script is invoked via %* from test_rendering.cmd.
     args, _ = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
+
+    global _ENGINE, _REND_DOCX_DIR, _REND_PDF_DIR
+    _ENGINE = args.engine
+    _REND_DOCX_DIR = artefact_root(_ENGINE) / "rendering" / "docx"
+    _REND_PDF_DIR = artefact_root(_ENGINE) / "rendering" / "pdf"
 
     filter_prefixes: set[str] | None = None
     filter_frags: list[str] | None = None
@@ -388,6 +399,15 @@ def main(argv: list[str] | None = None) -> int:
                 xfails.append((n, stem, reason))
             else:
                 failures.append((n, stem, reason))
+            continue
+
+        stale = [
+            f"{kind.upper()}-origin sample is not current: {reason}"
+            for kind, pdf in (("docx", docx_pdf), ("pdf", pdf_pdf))
+            if (reason := stale_reason(pdf.with_suffix(".docx"), _ENGINE, kind, allow_options=True))
+        ]
+        if stale:
+            failures.append((n, stem, "\n".join(stale)))
             continue
 
         try:

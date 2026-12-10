@@ -274,12 +274,11 @@ Runs the full webapp rendering pipeline for matched (classification, generation)
 For each matched pair:
 
 1. Loads the LLM-generated resume text from the generation JSON (`llm_response.resume`)
-2. Calls `compile_resume(template_path, llm_text, output_path)` — same code path as
+2. Renders through the rendering library (`tailor.rendering`) — same code path as
    `RenderingService` in the webapp
 3. Serializes the updated intermediate representation (IR) to JSON
 4. Converts the output DOCX to PDF via LibreOffice subprocess
 
-PDF source templates are rendered through `compile_resume_from_pdf`.
 This test is deterministic — no LLM is called.
 
 Pairs are matched by numeric filename prefix: `{N}-*.docx` classification file must have a
@@ -432,10 +431,28 @@ DOCX- and PDF-origin samples, and does not change the composite score. Rules:
 | Role intros, labelled lines ("Tech Stack: ...") | LLM text; the template's line when the LLM dropped it |
 | Job titles, companies, dates | template text, even if the LLM changed it |
 | Section headings | template text (not checked yet) |
+
+Experience lines must also be under the same job as in the LLM output (checked when every job can be
+located by its title or company), and summary, experience and skills text that the LLM replaced must
+be gone.
 | Education, certifications, languages, websites, contact sections, email addresses | template text, even if the LLM rewrote it |
 
 `summary.txt` lists every missing line; each grade JSON has them under `injected_lines`.
-Not checked yet: whether a line is under the right role, and whether replaced text is gone.
+
+### Stale samples and `--engine`
+
+`render_samples` deletes the old output of a sample before rendering it and writes a stamp,
+`<stem>.render.json`, with the engine, the options and a fingerprint of the engine code, templates
+and sample inputs (`tests/rendering/artefacts.py`). `grade_layout` and `compare_pipelines` only use
+samples whose stamp matches:
+
+- `grade_layout` renders samples that are missing or not current; with `--no-render` it reports them
+  as `NOT GRADED` and exits with an error.
+- A failed PDF conversion is a failure; the PDF of an earlier run is never kept.
+
+`--engine NAME` selects the rendering engine in all three scripts and in `test_rendering`. The default
+engine uses `tmp/artefacts/`, others `tmp/artefacts/engines/<NAME>/`. Samples are rendered through
+`tailor.rendering`, exactly like in the webapp.
 
 ### compare_pipelines
 
