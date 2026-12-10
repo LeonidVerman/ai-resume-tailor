@@ -95,12 +95,14 @@ class ParagraphProfile:
     background_color: str | None = None  # hex RRGGBB paragraph shading fill
     column_id: str | None = None         # 'left' | 'right' | None
     # Inline icon image prepended to the paragraph (PDF vector drawings rendered
-    # to PNG).  Not serialised — runtime-only; ignored if None.
+    # to PNG).  Serialised as base64 since issue #160 so contact icons survive
+    # the DB round-trip; ignored if None.
     inline_image_bytes: bytes | None = None  # raw PNG bytes
     inline_image_size_pt: float = 0.0        # icon square size in pt
     # Mixed-bold run list: list[tuple[str, bool]] — (text, bold) per run.
     # Set by pdf_parser for role headers with non-uniform bold across spans.
-    # Not serialised to JSON (runtime-only, like inline_image_bytes).
+    # Serialised since issue #160 (as [text, bold] pairs) so mixed-bold role
+    # headers render the same from a stored IR as from a fresh parse.
     text_runs: list | None = None
     # Absolute Y position of the block top in PDF points.  Set by
     # _extract_paragraphs for section-label-column pairing in parse_pdf.
@@ -120,7 +122,7 @@ class ParagraphProfile:
     block_id: str | None = None  # stable block identifier: "p{page}_b{blk_idx}"
 
     def to_dict(self) -> dict:
-        return {
+        d: dict = {
             "font_name": self.font_name,
             "font_size_pt": self.font_size_pt,
             "bold": self.bold,
@@ -133,7 +135,7 @@ class ParagraphProfile:
             "text_color": self.text_color,
             "background_color": self.background_color,
             "column_id": self.column_id,
-            # inline_image_bytes, body_text_x0_pt, text_runs: runtime-only, not serialised
+            # body_text_x0_pt: parse-time only (PUA bullet merging), not serialised
             "y_top_pt": self.y_top_pt,
             "x_pt": self.x_pt,
             "y_pt": self.y_pt,
@@ -142,6 +144,12 @@ class ParagraphProfile:
             "page_num": self.page_num,
             "block_id": self.block_id,
         }
+        if self.inline_image_bytes:
+            d["inline_image_b64"] = base64.b64encode(self.inline_image_bytes).decode("ascii")
+            d["inline_image_size_pt"] = self.inline_image_size_pt
+        if self.text_runs:
+            d["text_runs"] = [[t, bool(b)] for t, b in self.text_runs]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "ParagraphProfile":
@@ -168,6 +176,13 @@ class ParagraphProfile:
             height_pt=float(d.get("height_pt", 0.0)),
             page_num=int(d.get("page_num", 0)),
             block_id=d.get("block_id"),
+            inline_image_bytes=(
+                base64.b64decode(d["inline_image_b64"]) if d.get("inline_image_b64") else None
+            ),
+            inline_image_size_pt=float(d.get("inline_image_size_pt", 0.0) or 0.0),
+            text_runs=(
+                [(str(t), bool(b)) for t, b in d["text_runs"]] if d.get("text_runs") else None
+            ),
         )
 
 
