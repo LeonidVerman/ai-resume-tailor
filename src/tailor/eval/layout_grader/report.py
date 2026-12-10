@@ -77,6 +77,9 @@ def injected_lines_totals(grades: list[SampleGrade]) -> dict:
         ),
         "originals_expected": sum(r["originals_expected"] for r in results),
         "originals_lost": sum(len(r["originals_lost"]) for r in results),
+        "placement_checked": sum(r["placement_checked"] for r in results),
+        "misplaced": sum(len(r["misplaced"]) for r in results),
+        "leftover": sum(len(r["leftover"]) for r in results),
     }
 
 
@@ -94,7 +97,9 @@ def format_injected_lines(result: dict) -> str:
         f"titles/companies/dates wrong "
         f"{len(result['identity_lost']) + len(result['identity_changed'])}/{result['identity_expected']}, "
         f"dropped intros/tech lines not kept "
-        f"{len(result['originals_lost'])}/{result['originals_expected']}"
+        f"{len(result['originals_lost'])}/{result['originals_expected']}, "
+        f"under the wrong job {len(result['misplaced'])}/{result['placement_checked']}, "
+        f"old text left {len(result['leftover'])}"
     )
 
 
@@ -199,6 +204,8 @@ def write_summary_txt(
                 ("identity_lost", "lost      title/company/date"),
                 ("identity_changed", "changed   title/company/date"),
                 ("originals_lost", "not kept  intro/tech line"),
+                ("misplaced", "misplaced under the wrong job"),
+                ("leftover", "left over old template text"),
             ):
                 lines += [f"      {label}: {text[:100]}" for text in g.injected_lines[key]]
         lines.append("")

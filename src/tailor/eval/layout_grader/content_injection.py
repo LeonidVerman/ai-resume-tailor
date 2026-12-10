@@ -609,6 +609,12 @@ _TECH_LINE_RE = re.compile(
     r"^\s*(?:[\w ]{0,14}\b)?(?:tech(?:nical|nology)?\s*stack|technologies|tools|stack|environment)"
     r"\b[^:]{0,12}:\s*\S", re.IGNORECASE,
 )
+_HIGHLIGHTS_LINE_RE = re.compile(r"^\s*highlights?\s*:\s*\S", re.IGNORECASE)
+_MONTHS: frozenset[str] = frozenset(
+    "jan january feb february mar march apr april may jun june jul july aug august sep sept "
+    "september oct october nov november dec december present current ongoing now".split()
+)
+_CITY_LINE_RE = re.compile(r"^[A-Z][\w .'-]+,\s*[A-Z]{2}$")
 _PLACEHOLDER_RE = re.compile(
     r"lorem ipsum|summarize your|key responsibilities|add your|describe your", re.IGNORECASE,
 )
@@ -619,6 +625,7 @@ class ExpectedLine:
     section: str   # summary | experience | skills
     kind: str      # text | bullet | labelled | prose
     text: str
+    role: int | None = None   # index of the LLM role the line belongs to
 
 
 @dataclass
@@ -635,12 +642,19 @@ class InjectedLinesResult:
     # Role intros and tech stack lines the LLM dropped, so the original must stay.
     originals_expected: int = 0
     originals_lost: list[str] = field(default_factory=list)
+    # Experience lines found under another job than in the LLM output.  Only
+    # lines whose job can be located in the document are checked.
+    placement_checked: int = 0
+    misplaced: list[str] = field(default_factory=list)
+    # Template text of rewritten sections that is still in the output.
+    leftover: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
         return not (
             self.missing or self.template_lost or self.identity_lost
             or self.identity_changed or self.originals_lost
+            or self.misplaced or self.leftover
         )
 
     def to_dict(self) -> dict:
@@ -655,6 +669,9 @@ class InjectedLinesResult:
             "identity_changed": self.identity_changed,
             "originals_expected": self.originals_expected,
             "originals_lost": self.originals_lost,
+            "placement_checked": self.placement_checked,
+            "misplaced": self.misplaced,
+            "leftover": self.leftover,
         }
 
 
@@ -688,8 +705,8 @@ def expected_llm_lines(llm_text: str) -> list[ExpectedLine]:
     return _split_llm_lines(llm_text)[0]
 
 
-def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[str]]:
-    """Return (lines that must reach the document, role identity lines).
+def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[list[str]]]:
+    """Return (lines that must reach the document, identity lines per role).
 
     Only Summary, Experience and Skills are rewritten.  Inside Experience, role
     titles, companies and dates come from the template; bullets, role intros
@@ -704,20 +721,23 @@ def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[str]]:
     bullets = {_squash(line) for line in lines if _BULLET_LINE_RE.match(line)}
 
     expected: list[ExpectedLine] = []
-    identity: list[str] = []
+    roles: list[list[str]] = []
     for section in parse_llm_output("\n".join(lines)):
         if section.semantic_type not in ("summary", "experience", "skills"):
             continue
-        content = list(section.body_lines)
+        # (text, starts a new role) in document order
+        content = [(text, False) for text in section.body_lines]
         for role in section.roles:
-            if section.semantic_type == "experience":
-                identity.append(role.header)
-            content += role.meta_lines + role.bullets
-        for text in content:
+            content.append((role.header, True))
+            content += [(text, False) for text in role.meta_lines + role.bullets]
+        in_identity = False
+        for text, is_header in content:
             if len(_squash(text)) < 4:
                 continue
             if section.semantic_type != "experience":
                 kind = "text"
+            elif is_header:
+                kind = None
             elif _squash(text) in bullets:
                 kind = "bullet"
             elif _LABELLED_LINE_RE.match(text) and not _YEAR_RE.search(text[:40]):
@@ -725,10 +745,17 @@ def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[str]]:
             elif len(text.split()) >= _PROSE_MIN_WORDS and not _YEAR_RE.search(text):
                 kind = "prose"
             else:
-                identity.append(text)  # role title, company or dates: template text
+                kind = None
+            if kind is None:  # role title, company or dates: template text
+                if is_header or not in_identity:
+                    roles.append([])
+                roles[-1].append(text)
+                in_identity = True
                 continue
-            expected.append(ExpectedLine(section.semantic_type, kind, text.strip()))
-    return expected, identity
+            in_identity = False
+            role_index = len(roles) - 1 if section.semantic_type == "experience" and roles else None
+            expected.append(ExpectedLine(section.semantic_type, kind, text.strip(), role_index))
+    return expected, roles
 
 
 def _word_set(text: str) -> set[str]:
@@ -795,8 +822,8 @@ def _template_role_lines(
             and i + 1 < len(paragraphs)
             and paragraphs[i + 1][1]
         )
-        # A tech stack line belongs to a role when role lines follow or bullets precede it.
-        if is_intro or (_TECH_LINE_RE.match(text) and paragraphs[i - 1][1]):
+        # A tech stack line belongs to a role when bullets precede it.
+        if is_intro or _HIGHLIGHTS_LINE_RE.match(text) or (_TECH_LINE_RE.match(text) and paragraphs[i - 1][1]):
             adjuncts.append(" ".join(text.split()))
     return list(dict.fromkeys(identity)), list(dict.fromkeys(adjuncts))
 
@@ -829,6 +856,64 @@ def _template_verbatim_lines(template_docx_path: str) -> list[str]:
     return [line for line in dict.fromkeys(lines) if len(_squash(line)) >= 8]
 
 
+def _misplaced_lines(
+    expected: list[ExpectedLine], roles: list[list[str]],
+    identity: list[str], squashed_docx: str,
+) -> tuple[int, list[str]]:
+    """Return (lines checked, lines that follow the heading of another job).
+
+    A job is located by its most specific title or company line: one that
+    matches exactly one LLM role and occurs once in the document.  Dates and
+    cities are not used, because templates often set them apart from the job.  Unless every job
+    is located nothing is checked.
+    """
+    role_words = [_word_set(" ".join(lines)) for lines in roles]
+    role_years = [set(_YEAR_RE.findall(" ".join(lines))) for lines in roles]
+    anchors: dict[int, str] = {}
+    for line in identity:
+        words, years, needle = _word_set(line), set(_YEAR_RE.findall(line)), _squash(line)
+        matches = [
+            i for i in range(len(roles))
+            if years <= role_years[i] and len(words & role_words[i]) >= 0.75 * len(words)
+        ]
+        if (
+            words - _MONTHS and not _CITY_LINE_RE.match(line) and len(matches) == 1 and len(needle) >= 6
+            and squashed_docx.count(needle) == 1
+            and len(needle) > len(anchors.get(matches[0], ""))
+        ):
+            anchors[matches[0]] = needle
+    # An unlocated job would make its lines look like the previous job's.
+    if len(anchors) < 2 or len(anchors) < len(roles):
+        return 0, []
+
+    ordered = sorted((squashed_docx.index(needle), role) for role, needle in anchors.items())
+    checked, misplaced = 0, []
+    for line in expected:
+        needle = _squash(line.text)
+        if line.role is None or len(needle) < 20 or squashed_docx.count(needle) != 1:
+            continue
+        checked += 1
+        position = squashed_docx.index(needle)
+        owner = next((role for start, role in reversed(ordered) if start < position), None)
+        if owner != line.role:
+            misplaced.append(line.text)
+    return checked, misplaced
+
+
+def _rewritten_template_lines(template_docx_path: str) -> list[str]:
+    """Summary, experience and skills text of the template, which the LLM replaces."""
+    from tailor.compiler.docx_parser import parse_docx
+
+    lines: list[str] = []
+    for section in parse_docx(template_docx_path).sections:
+        if section.semantic_type in ("summary", "experience", "skills"):
+            lines += [p.text for p in section.body_paras]
+            lines += [p.text for role in section.roles for p in role.bullets]
+    return list(dict.fromkeys(
+        " ".join(line.split()) for line in lines if len(line.split()) >= 6
+    ))
+
+
 def check_injected_lines(
     llm_text: str,
     output_docx_path: str,
@@ -856,7 +941,8 @@ def check_injected_lines(
             for o in outputs
         )
 
-    expected, llm_identity = _split_llm_lines(llm_text)
+    expected, llm_roles = _split_llm_lines(llm_text)
+    llm_identity = [line for role in llm_roles for line in role]
     identity, adjuncts = _template_role_lines(template_docx_path, llm_identity)
     verbatim = _template_verbatim_lines(template_docx_path)
     if template_pdf_path:
@@ -888,6 +974,18 @@ def check_injected_lines(
         if new_words and present(line):
             identity_changed.append(line)
 
+    # Replaced text must be gone.  Text the LLM kept, or that must stay by one
+    # of the rules above, is not a leftover.
+    llm_squashed = _squash(llm_text)
+    kept = {_squash(line) for line in identity + adjuncts + verbatim}
+    leftover = [
+        line for line in _rewritten_template_lines(template_docx_path)
+        if _squash(line) not in kept
+        and _line_coverage(line, llm_squashed) < 0.5
+        and min(_line_coverage(line, o) for o in outputs) >= 0.9
+    ]
+    placement_checked, misplaced = _misplaced_lines(expected, llm_roles, identity, outputs[0])
+
     return InjectedLinesResult(
         expected=len(expected),
         missing=[e for e in expected if not present(e.text)],
@@ -898,4 +996,7 @@ def check_injected_lines(
         identity_changed=identity_changed,
         originals_expected=len(dropped),
         originals_lost=[a for a in dropped if not present(a)],
+        placement_checked=placement_checked,
+        misplaced=misplaced,
+        leftover=leftover,
     )

@@ -224,6 +224,62 @@ def test_rewritten_tech_line_replaces_the_original(tmp_path):
     assert result.passed, result.to_dict()
 
 
+_TWO_JOBS_LLM = """Experience
+Globex Trading, Hamburg
+March 2020 - Present
+- Rebuilt the invoice pipeline and cut monthly processing time by half.
+
+Initech Software, Dresden
+May 2016 - February 2020
+- Migrated the reporting database without any customer facing downtime.
+"""
+_TWO_JOBS = [
+    "Experience",
+    "Globex Trading, Hamburg", "March 2020 - Present", "{globex}",
+    "Initech Software, Dresden", "May 2016 - February 2020", "{initech}",
+]
+_GLOBEX = "Rebuilt the invoice pipeline and cut monthly processing time by half."
+_INITECH = "Migrated the reporting database without any customer facing downtime."
+
+
+def _check_jobs(tmp_path, output):
+    template = [x.format(globex="Processed invoices by hand for several big clients.",
+                         initech="Maintained old reports for the finance department.")
+                for x in _TWO_JOBS]
+    return check_injected_lines(
+        _TWO_JOBS_LLM, _docx(tmp_path / "out.docx", output), _pdf(tmp_path / "out.pdf", output),
+        _docx(tmp_path / "template.docx", template),
+    )
+
+
+def test_lines_under_their_own_job_pass(tmp_path):
+    result = _check_jobs(tmp_path, [x.format(globex=_GLOBEX, initech=_INITECH) for x in _TWO_JOBS])
+    assert result.passed, result.to_dict()
+    assert result.placement_checked == 2
+
+
+def test_line_under_the_wrong_job_is_reported(tmp_path):
+    output = [x.format(globex="", initech=_INITECH) for x in _TWO_JOBS] + [_GLOBEX]
+    result = _check_jobs(tmp_path, [x for x in output if x])
+    assert result.missing == []
+    assert result.misplaced == [_GLOBEX]
+
+
+def test_dates_set_apart_do_not_count_as_misplaced(tmp_path):
+    output = [
+        "March 2020 - Present", "May 2016 - February 2020", "Experience",
+        "Globex Trading, Hamburg", _GLOBEX, "Initech Software, Dresden", _INITECH,
+    ]
+    assert _check_jobs(tmp_path, output).misplaced == []
+
+
+def test_replaced_template_text_still_in_the_output_is_reported(tmp_path):
+    old = "Maintained old reports for the finance department."
+    output = [x.format(globex=_GLOBEX, initech=_INITECH) for x in _TWO_JOBS] + [old]
+    result = _check_jobs(tmp_path, output)
+    assert result.leftover == [old]
+
+
 def test_grade_reports_the_check_without_changing_the_composite(tmp_path):
     gen = tmp_path / "gen.json"
     gen.write_text(json.dumps({"llm_response": {"resume": _LLM}}), encoding="utf-8")
