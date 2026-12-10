@@ -30,13 +30,14 @@ from tailor.compiler.updater import apply_tailored
 if TYPE_CHECKING:
     from tailor.compiler.classification_models import ClassificationOutput
     from tailor.compiler.models import ResumeSection
+    from tailor.compiler.text_parser import LlmSection
 
 log = logging.getLogger(__name__)
 
 
 def compile_resume(
     template_path: str,
-    llm_text: str,
+    llm_text: "str | list[LlmSection]",
     output_path: str,
     classification: "ClassificationOutput | None" = None,
 ) -> None:
@@ -47,7 +48,8 @@ def compile_resume(
     template_path:
         Path to the master resume DOCX template.
     llm_text:
-        Plain-text LLM output (resume only, not cover letter).
+        LLM output (resume only, not cover letter): plain text, or sections
+        already parsed from it.
     output_path:
         Destination path for the rendered DOCX.
     classification:
@@ -62,7 +64,7 @@ def compile_resume(
         (see updater module).
     """
     original = parse_docx(template_path)
-    llm_sections = parse_llm_output(llm_text)
+    llm_sections = parse_llm_output(llm_text) if isinstance(llm_text, str) else llm_text
     llm_sections = apply_layout_fitting(original, llm_sections)
     updated = apply_tailored(original, llm_sections, classification=classification)
     render_docx(updated, template_path, output_path)
@@ -77,7 +79,7 @@ def compile_resume(
 
 def compile_resume_from_ir(
     template_ir: ResumeDocument,
-    llm_text: str,
+    llm_text: "str | list[LlmSection]",
     output_path: str,
     style_template_path: str,
     classification: "ClassificationOutput | None" = None,
@@ -97,7 +99,8 @@ def compile_resume_from_ir(
     template_ir:
         Deserialized ResumeDocument (source_kind='pdf').
     llm_text:
-        Plain-text LLM output (resume only, not cover letter).
+        LLM output (resume only, not cover letter): plain text, or sections
+        already parsed from it.
     output_path:
         Destination path for the rendered DOCX.
     style_template_path:
@@ -206,7 +209,7 @@ def compile_resume_from_ir(
                 template_ir.layout.header_bg_color,
             )
 
-    llm_sections = parse_llm_output(llm_text)
+    llm_sections = parse_llm_output(llm_text) if isinstance(llm_text, str) else llm_text
     llm_sections = apply_layout_fitting(template_ir, llm_sections, skip_compaction=True)
     updated = apply_tailored(template_ir, llm_sections, classification=classification)
 
@@ -1582,7 +1585,7 @@ def _classify_section_render_mode(sec, layout) -> str:
 
 def compile_resume_from_pdf(
     pdf_path: str,
-    llm_text: str,
+    llm_text: "str | list[LlmSection]",
     output_path: str,
     style_template_path: str,
     classification: "ClassificationOutput | None" = None,

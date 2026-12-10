@@ -107,6 +107,7 @@ The current CLI generator at `src/tailor/` will be integrated into the backend a
 
 ```
 src/tailor/         CLI generator source
+src/tailor/rendering/  Resume rendering library (parse → replace content → render), engines behind one interface
 tests/              Generator test suite and calibration scripts
 prompts/            LLM prompt files
 schemas/            JSON schemas for LLM output validation
