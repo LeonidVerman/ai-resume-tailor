@@ -362,6 +362,8 @@ def _insert_after(
         template = replace(_unbulleted(template), text_x=heading.text_x)
     template = replace(template, runs=[Run("", replace(template.style, italic=False))])
     new = [_copy(template, t, 0.3 * template.line_height) for t in texts]
+    if new:
+        new[0].gap = max(new[0].gap, heading.rule_room(heading.line_height))
     _widen(new, flow)
     at = _index(flow, heading) + 1
     flow.paragraphs[at:at] = new

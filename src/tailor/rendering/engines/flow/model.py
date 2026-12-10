@@ -73,6 +73,16 @@ class Paragraph:
         return max(self.runs, key=lambda r: len(r.text.strip())).style
 
 
+    def rule_room(self, line_height: float) -> float:
+        """Space that the rules under a heading need below its line."""
+        if self.bottom - self.top > 1.6 * self.line_height:
+            return 0.0
+        return max(
+            [a.y + a.height + 1 - self.top - line_height for a in self.art if a.height < 5 and a.width > 40],
+            default=0.0,
+        )
+
+
 @dataclass
 class Flow:
     """Paragraphs that follow each other in one column."""

@@ -103,7 +103,11 @@ def _tightened(group: PageGroup, gaps: float, lines: float, font: float) -> list
 
     def block(b):
         if isinstance(b, Flow):
-            return replace(b, paragraphs=[paragraph(p, i == 0) for i, p in enumerate(b.paragraphs)])
+            paragraphs = [paragraph(p, i == 0) for i, p in enumerate(b.paragraphs)]
+            for above, p, old in zip(paragraphs, paragraphs[1:], b.paragraphs[1:]):
+                # A rule under a heading must not run through the next line.
+                p.gap = max(p.gap, min(above.rule_room(above.line_height), old.gap))
+            return replace(b, paragraphs=paragraphs)
         return Columns([replace(c, blocks=[block(x) for x in c.blocks]) for c in b.columns])
 
     return [block(b) for b in group.blocks]

@@ -383,3 +383,19 @@ def test_nested_columns_have_no_extra_paragraphs():
     for cell in document.element.body.iter(qn("w:tc")):
         for p in cell.findall(qn("w:p")):
             assert p.find(f"{qn('w:pPr')}/{qn('w:spacing')}") is not None
+
+
+def test_tightening_keeps_text_clear_of_the_rule_under_a_heading():
+    def draw(page):
+        page.draw_line((50, 112), (300, 112), width=1)
+
+    document = read_pdf(_pdf([[(50, 100, "EXPERIENCE", 14)] + [(50, 130 + 24 * i, f"Line {i}.") for i in range(26)]], draw))
+    group = document.groups[0]
+    flow = next(iter_flows(group.blocks))
+    before = text_height(group.blocks)
+    flow.paragraphs += [type(p)(**vars(p)) for p in flow.paragraphs[1:9]]
+    fit_pages(document, [before])
+    heading, first, second = next(iter_flows(group.blocks)).paragraphs[:3]
+    assert second.gap < flow.paragraphs[2].gap       # tightened
+    rule = heading.art[0]
+    assert heading.line_height + first.gap >= rule.y + rule.height - heading.top
