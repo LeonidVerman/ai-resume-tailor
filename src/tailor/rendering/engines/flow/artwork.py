@@ -7,6 +7,7 @@ from tailor.rendering.engines.flow.model import Art
 _MIN_SIDE = 0.3
 _MIN_AREA = 0.5
 _DOT_SIZE = 6.0                # larger shapes are not bullet dots
+_ICON_SIZE = 24.0
 _PICTURE_DPI = 200
 _LARGE_CURVE = 0.25            # share of the page above which a curved shape is background
 
@@ -31,19 +32,69 @@ def read_artwork(page, text_free_page, lines: list[tuple[float, float, float, fl
     dots = [f for f in fills if 1 < f.width <= _DOT_SIZE and f.height <= _DOT_SIZE]
     pictures = _pictures(page, text_free_page)
 
+    for picture in pictures:
+        if max(picture.width, picture.height) <= _DOT_SIZE and min(picture.width, picture.height) > 1:
+            picture.fill = _middle_color(picture)
+            dots.append(picture)
+
     page_area = page.rect.width * page.rect.height
     background = [p for p in pictures if p.width * p.height > 0.25 * page_area]
-    details: list[Art] = []
-    for picture in background:
-        if picture.width * picture.height > 0.5 * page_area:
+    details: dict[int, list[Art]] = {}       # painted right after the picture they come from
+    small = list(dots)
+    for picture in pictures:
+        if picture.width * picture.height > 0.5 * page_area or _is_beside_text(picture, lines):
             rect = (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height)
-            picture.png, baked_dots, baked = lift_details(text_free_page, rect, lines)
+            picture.png, baked_dots, baked = lift_details(text_free_page, rect, lines, small)
             dots += baked_dots
-            details += baked
-    ordered = background + fills + details + [p for p in pictures if p not in background]
+            details[id(picture)] = baked
+    behind = [a for p in background for a in details.get(id(p), [])]
+    ordered = background + fills + behind
+    for picture in pictures:
+        if not any(picture is p for p in background):
+            ordered += [picture, *details.get(id(picture), [])]
+    # Small pieces of an icon are not bullets.
+    icons = [p for p in pictures if _DOT_SIZE < max(p.width, p.height) <= _ICON_SIZE]
+    dots = [d for d in dots if not any(
+        i.x - 3 <= d.x + d.width / 2 <= i.x + i.width + 3 and i.y - 3 <= d.y + d.height / 2 <= i.y + i.height + 3
+        for i in icons
+    )]
     for order, art in enumerate(ordered, start=1):
         art.order = order
     return ordered, dots
+
+
+def _is_beside_text(picture: Art, lines: list[tuple[float, float, float, float]]) -> bool:
+    """True when the picture reaches behind a line or its bullet."""
+    return picture.height > 40 and picture.width > 40 and any(
+        picture.y + 2 < baseline < picture.y + picture.height - 2 and picture.x < x0 < picture.x + picture.width + 10
+        for x0, _, baseline, _ in lines
+    )
+
+
+def _middle_color(picture: Art) -> str:
+    import fitz
+
+    pix = fitz.Pixmap(picture.png)
+    return "".join(f"{v:02X}" for v in pix.pixel(pix.width // 2, pix.height // 2)[:3])
+
+
+def _separate_dots(items) -> list:
+    """Boxes of the dots when one path draws many of them, otherwise nothing."""
+    import fitz
+
+    boxes: list = []
+    end = None
+    for item in items:
+        if item[0] not in ("l", "c"):
+            return []
+        points = item[1:]
+        if end is None or abs(points[0].x - end.x) + abs(points[0].y - end.y) > 0.01:
+            boxes.append(fitz.Rect(points[0], points[0]))
+        for point in points:
+            boxes[-1].include_point(point)
+        end = points[-1]
+    small = all(1 < b.width <= _DOT_SIZE and 1 < b.height <= _DOT_SIZE for b in boxes)
+    return boxes if len(boxes) > 1 and small else []
 
 
 def _filled_rectangles(page) -> list[Art]:
@@ -78,6 +129,9 @@ def _filled_rectangles(page) -> list[Art]:
             if kinds == {"re"}:
                 for item in items:
                     add(fitz.Rect(item[1]), color, clips)
+            elif separate := _separate_dots(items):
+                for dot in separate:
+                    add(dot, color, clips)
             elif (box.width <= _DOT_SIZE and box.height <= _DOT_SIZE) or (
                 kinds <= {"l", "qu"} and len(items) <= 5
             ):
@@ -107,12 +161,14 @@ def _segments(items):
 def _pictures(page, text_free_page) -> list[Art]:
     import fitz
 
-    boxes = [r for info in page.get_images(full=True) for r in page.get_image_rects(info[0])]
+    images = [r for info in page.get_images(full=True) for r in page.get_image_rects(info[0])]
+    small = [r for r in images if max(r.width, r.height) <= _DOT_SIZE]
+    boxes = [r for r in images if r not in small]
     page_area = page.rect.width * page.rect.height
     for drawing in page.get_drawings():
         box = fitz.Rect(drawing["rect"])
         curved = any(item[0] == "c" for item in drawing["items"])
-        if curved and max(box.width, box.height) > _DOT_SIZE and (
+        if curved and not _separate_dots(drawing["items"]) and max(box.width, box.height) > _DOT_SIZE and (
             box.width * box.height < _LARGE_CURVE * page_area
         ):
             boxes.append(box)
@@ -127,6 +183,7 @@ def _pictures(page, text_free_page) -> list[Art]:
             box |= m
             merged.remove(m)
         merged.append(box)
+    merged += [r for r in small if min(r.width, r.height) >= _MIN_SIDE]
     return [
         Art(b.x0, b.y0, b.width, b.height, 0,
             png=text_free_page.get_pixmap(clip=b, dpi=_PICTURE_DPI).tobytes("png"))

@@ -17,7 +17,7 @@ import re
 import statistics
 from dataclasses import dataclass, replace
 
-from tailor.rendering.engines.flow.model import Flow, FlowDocument, Paragraph, Run, Style
+from tailor.rendering.engines.flow.model import Columns, Flow, FlowDocument, Paragraph, Run, Style, iter_flows
 from tailor.rendering.interface import ContentLine, TailoredContent
 
 _EDITABLE = ("summary", "experience", "skills")
@@ -71,7 +71,7 @@ def _place(document: FlowDocument, lines: dict[str, list[ContentLine]], sections
             if found:
                 _place_experience(document, found, sections, lines[kind])
         elif found:
-            _replace_body(found, texts, kind)
+            _replace_body(document, found, texts, kind)
         elif kind == "summary" and (prose := _unlabelled_summary(document, sections)):
             _replace_unlabelled_summary(document, prose, " ".join(texts))
         else:
@@ -284,17 +284,19 @@ def _swap(flow: Flow, old: list[Paragraph], new: list[Paragraph], at: int) -> No
 
 # ── Summary and Skills ─────────────────────────────────────────────────────
 
-def _replace_body(sections: list[_Section], texts: list[str], kind: str) -> None:
+def _replace_body(document: FlowDocument, sections: list[_Section], texts: list[str], kind: str) -> None:
     section = max(sections, key=lambda s: sum(len(p.text) for p in s.body))
     body = [p for p in section.body if p.text and not (kind == "summary" and _CONTACT.search(p.text))]
     if not body:
+        if kind == "skills":
+            _drop_grid_below(document, section)
         _insert_after(section.flow, section.heading, texts)
         return
     if kind == "summary":
         texts = [" ".join(texts)]
         # Only the prose is the summary; short lines around it belong to something else.
         prose = [p for p in body if len(p.text.split()) >= 5]
-        body = prose or body
+        body = [p for i, p in enumerate(body) if any(p is q for q in prose) or _ends_sentence(body, i)] if prose else body
     template = _typical(body)
     gaps = [p.gap for p in body[1:]] or [0.2 * template.line_height]
     new = [
@@ -307,6 +309,33 @@ def _replace_body(sections: list[_Section], texts: list[str], kind: str) -> None
         if other is not section and kind == "skills" and other.body:
             # Skills in several places: the first holds the new text.
             _swap(other.flow, other.body, [], 0)
+
+
+def _drop_grid_below(document: FlowDocument, section: _Section) -> None:
+    """Remove skills that stand side by side below the heading, with their level bars."""
+    for group in document.groups:
+        for i, block in enumerate(group.blocks):
+            if block is not section.flow or section.flow.paragraphs[-1] is not section.heading:
+                continue
+            # Only a rule may stand between the heading and the skills.
+            at = i + 1
+            while at < len(group.blocks) and not any(p.text for f in iter_flows([group.blocks[at]]) for p in f.paragraphs):
+                at += 1
+            if at < len(group.blocks) and isinstance(group.blocks[at], Columns) and all(
+                len(p.text.split()) <= 5 and not _YEAR.search(p.text) and _letters(p.text) not in _known_titles()
+                for f in iter_flows([group.blocks[at]]) for p in f.paragraphs
+            ):
+                del group.blocks[at]
+            return
+
+
+def _ends_sentence(body: list[Paragraph], i: int) -> bool:
+    """True for a last short line that was not joined to its paragraph."""
+    p, above = body[i], body[i - 1] if i else None
+    return (
+        above is not None and above.style == p.style and not p.bullet and len(above.text.split()) >= 5
+        and p.gap < 0.5 * p.line_height and p.text.endswith(".") and not above.text.endswith(".")
+    )
 
 
 def _typical(body: list[Paragraph]) -> Paragraph:
@@ -329,6 +358,9 @@ def _insert_after(
         template = _typical([p for p in neighbours if not p.bullet] or neighbours)
     else:
         template = replace(heading, runs=[Run("", replace(heading.style, bold=False))])
+    if len(texts) == 1:
+        template = replace(_unbulleted(template), text_x=heading.text_x)
+    template = replace(template, runs=[Run("", replace(template.style, italic=False))])
     new = [_copy(template, t, 0.3 * template.line_height) for t in texts]
     _widen(new, flow)
     at = _index(flow, heading) + 1
@@ -582,9 +614,11 @@ def _place_experience(
         return
 
     # Jobs that could not be found follow the job before them, under their own title.
+    # Entries of a section that stays as it is, such as projects, are there already.
+    kept = [p for s in sections if s.kind not in _EDITABLE for p in s.body if not p.bullet]
     content = {i: list(jobs[i].lines) for i in located}
     for i, job in enumerate(jobs):
-        if i not in content and job.lines:
+        if i not in content and job.lines and not _is_among(job, kept):
             before = [k for k in located if k < i]
             content[max(before) if before else min(located)] += _titled(job)
 
@@ -609,8 +643,15 @@ def _place_experience(
             _replace_role_body(flow, body[start:stop], body[stop:end], content[i], bullet)
 
 
+def _is_among(job: _Job, paragraphs: list[Paragraph]) -> bool:
+    title = _words(job.identity[-1]) if job.identity else set()
+    return len(title) >= 2 and any(len(title & _words(p.text)) >= 0.8 * len(title) for p in paragraphs)
+
+
 def _titled(job: _Job) -> list[ContentLine]:
-    return [ContentLine("identity", " | ".join(job.identity)), *job.lines] if job.identity else job.lines
+    """The job under its own title; its intro stays in place among the other lines."""
+    lines = [replace(line, kind="text") if line.kind == "intro" else line for line in job.lines]
+    return [ContentLine("identity", " | ".join(job.identity)), *lines] if job.identity else lines
 
 
 def _bold(p: Paragraph) -> Paragraph:
@@ -683,6 +724,17 @@ def _replace_role_body(
     notes = [p for p in old if _is_note(p)]
     old = [p for p in old if not any(p is n for n in notes)]
     intros = [p for p in intros if not any(p is n for n in notes)]
+    new_intro = [line.text for line in lines if line.kind == "intro"]
+    # Short lines above the bullets are the job's title or the company, also when
+    # the content repeats them in one line.
+    first_bullet = next((i for i, p in enumerate(old) if p.bullet), 0)
+    titles = [p for p in old[:first_bullet] if len(p.text.split()) < 4]
+    above = {w for p in old[:first_bullet] for w in _words(p.text)}
+    if titles and new_intro and len(_words(" ".join(new_intro)) & above) >= 0.8 * len(_words(" ".join(new_intro))):
+        new_intro = []
+    if titles:
+        heading = heading + titles
+        old = [p for p in old if not any(p is t for t in titles)]
     special = {id(p) for p in intros + tech}
     bullets = [p for p in old if id(p) not in special]
 
@@ -691,7 +743,6 @@ def _replace_role_body(
     gap = statistics.median(gaps) if gaps else min(item.gap, 0.5 * item.line_height)
     first_gap = old[0].gap if old else max(gap, 0.15 * item.line_height)
 
-    new_intro = [line.text for line in lines if line.kind == "intro"]
     new_tech = [line.text for line in lines if line.kind == "labelled"]
     new_items = [line for line in lines if line.kind in ("bullet", "text", "identity")]
     numbered = _NUMBERED.match(bullets[0].text) if bullets else None

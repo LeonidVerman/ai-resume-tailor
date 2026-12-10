@@ -1,6 +1,7 @@
 """PDF -> FlowDocument: columns, paragraphs and their exact geometry."""
 from __future__ import annotations
 
+import itertools
 import re
 import statistics
 from collections import Counter
@@ -27,11 +28,13 @@ _NEW_ITEM = re.compile(
     r"|(19|20)\d\d\s*[-–—]|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+(19|20)\d\d)",
     re.IGNORECASE,
 )
+_SPACED_ADDRESS = re.compile(r"(www|https?:)\s*[./][\w\s./-]+|[\w.-][\w\s.-]*@[\w\s.-]+")
 _YEAR_TEXT = re.compile(r"\b(19|20)(\d\d|XX)\b")
 _PHONE = re.compile(r"\d{3}[\s.)-]+\d{3}")
 _CONTINUES = re.compile(r"([,&/(–-]|\b(and|or|of|the|a|an|to|in|for|with|on|at|by|from|as|that|which))$")
 _ICON_FONT = re.compile(r"awesome|icon|glyph|dingbat|webdings", re.IGNORECASE)
 
+_ICON = (5.0, 24.0)
 _MIN_GUTTER = 7.0
 _MAX_COLUMN_DEPTH = 3
 
@@ -52,6 +55,7 @@ class _Fragment:
     baseline: float
     y0: float
     y1: float
+    has_icon: bool = False        # an icon stands in front of it
 
     @property
     def x0(self) -> float: return self.spans[0].x0
@@ -121,10 +125,15 @@ def read_pdf(data: bytes) -> FlowDocument:
             text=fitz.PDF_REDACT_TEXT_REMOVE,
         )
         art, dots = read_artwork(page, blank, [(f.x0, f.x1, f.baseline, f.size) for f in frs])
-        art = _take_underlines(frs, art)
+        art = _drop_drawn_text(frs, _take_underlines(frs, art))
         for icon in icons:
             png = page.get_pixmap(clip=icon, dpi=200).tobytes("png")
             art.append(Art(icon.x0, icon.y0, icon.width, icon.height, len(art) + 1, png=png))
+        for f in frs:
+            f.has_icon = any(
+                _ICON[0] < max(a.width, a.height) <= _ICON[1] and 0 < f.x0 - a.x - a.width < 1.6 * f.size
+                and abs(a.y + a.height / 2 - f.baseline + 0.35 * f.size) < 0.6 * f.size for a in art
+            )
         groups.append(_read_page(page, frs, art, dots, left, max(right, min(width - left, width - 18)), top))
         for flow in iter_flows(groups[-1].blocks):
             for p in flow.paragraphs:
@@ -151,8 +160,11 @@ def _leftmost(group: PageGroup) -> float:
 
 # ── Text ───────────────────────────────────────────────────────────────────
 
-def _symbol_bullets(doc) -> set[tuple[str, str]]:
-    """(font, character) of symbol font glyphs that are used as bullets."""
+def _symbol_bullets(doc) -> set[tuple[str, str, int]]:
+    """(font, character, x) of symbol font glyphs that are used as bullets.
+
+    Unknown characters all look the same, so the position tells bullets from icons.
+    """
     import fitz
 
     uses: Counter = Counter()
@@ -161,11 +173,11 @@ def _symbol_bullets(doc) -> set[tuple[str, str]]:
             for line in block.get("lines", []):
                 for span in line["spans"]:
                     if _is_unreadable(span) and span["bbox"][0] < 0.5 * page.rect.width:
-                        uses[span["font"], span["text"].strip()] += 1
+                        uses[span["font"], span["text"].strip(), round(span["bbox"][0])] += 1
     return {glyph for glyph, count in uses.items() if count >= 3}
 
 
-def _read_fragments(page, bullets: set[tuple[str, str]]) -> tuple[list[_Fragment], list]:
+def _read_fragments(page, bullets: set[tuple[str, str, int]]) -> tuple[list[_Fragment], list]:
     """Return (text, boxes of icon font glyphs)."""
     import fitz
 
@@ -184,7 +196,7 @@ def _read_fragments(page, bullets: set[tuple[str, str]]) -> tuple[list[_Fragment
                     continue
                 if _is_unreadable(span):
                     box = fitz.Rect(span["bbox"])
-                    if (span["font"], span["text"].strip()) in bullets:
+                    if (span["font"], span["text"].strip(), round(box.x0)) in bullets:
                         span["text"] = "• "     # bullet of a symbol font
                     else:
                         icons.append(box)
@@ -193,12 +205,22 @@ def _read_fragments(page, bullets: set[tuple[str, str]]) -> tuple[list[_Fragment
                         continue
                 width = span["bbox"][2] - span["bbox"][0]
                 is_gap = not span["text"].strip() and width > 2.5 * span["size"]
-                if is_gap or (current and span["bbox"][0] - current[-1]["bbox"][2] > 1.5 * span["size"]):
+                if is_gap or (current and (
+                    span["bbox"][0] - current[-1]["bbox"][2] > 1.5 * span["size"]
+                    or _spaces_between(current[-1]["text"], span["text"]) > 5
+                )):
                     _add_fragment(result, current, links, helvetica)
                     current = []
                 if not is_gap:
                     current.append(span)
             _add_fragment(result, current, links, helvetica)
+    for before, f in zip(result, result[1:]):
+        # Blanks at the start of a piece can lie under the text before it.
+        if (
+            abs(f.baseline - before.baseline) < 0.5 and before.x0 < f.x0 < before.x1 < f.x1
+            and before.x1 - f.x0 < 2 * f.size and f.spans[0].x1 > before.x1
+        ):
+            f.spans[0] = replace(f.spans[0], x0=before.x1)
     return _drop_overprints(result), icons
 
 
@@ -214,6 +236,23 @@ def _drop_overprints(fragments: list[_Fragment]) -> list[_Fragment]:
             kept.append(f)
         else:
             twin.spans = [replace(s, style=replace(s.style, bold=True)) for s in twin.spans]
+    return kept
+
+
+def _drop_drawn_text(fragments: list[_Fragment], art: list[Art]) -> list[Art]:
+    """Outlines of letters drawn over the text itself are meant to make it look bold."""
+    kept = []
+    for item in art:
+        text = next((
+            f for f in fragments
+            if item.png and item.height <= 1.2 * f.size and len(f.text) > 2
+            and abs(item.x - f.x0) < 3 and abs(item.x + item.width - f.x1) < 5
+            and f.baseline - 1.1 * f.size < item.y + item.height / 2 < f.baseline
+        ), None)
+        if text is None:
+            kept.append(item)
+        else:
+            text.spans = [replace(s, style=replace(s.style, bold=True)) for s in text.spans]
     return kept
 
 
@@ -233,14 +272,36 @@ def _add_fragment(result: list[_Fragment], spans: list[dict], links, helvetica) 
         return
     main = max(spans, key=lambda s: len(s["text"].strip()))
     result.append(_Fragment(
-        spans=[
+        spans=_trim([
             _Span(s["text"], s["bbox"][0], s["bbox"][2], s["size"], _style(s, links, helvetica))
             for s in spans
-        ],
+        ], helvetica),
         baseline=main["origin"][1],
         y0=min(s["bbox"][1] for s in spans),
         y1=max(s["bbox"][3] for s in spans),
     ))
+
+
+def _spaces_between(before: str, after: str) -> int:
+    return len(before) - len(before.rstrip()) + len(after) - len(after.lstrip())
+
+
+def _trim(spans: list[_Span], helvetica) -> list[_Span]:
+    """Cut off blanks that were used to move the text."""
+    first, last = spans[0], spans[-1]
+    blanks = len(first.text) - len(first.text.lstrip())
+    if blanks > 1:
+        x0 = max(
+            first.x0 + helvetica.text_length(" " * blanks, first.size),
+            first.x1 - 1.05 * helvetica.text_length(first.text.lstrip(), first.size),
+        )
+        spans = [replace(first, text=first.text.lstrip(), x0=min(x0, first.x1 - 1))] + spans[1:]
+        last = spans[-1]
+    blanks = len(last.text) - len(last.text.rstrip())
+    if blanks > 2:
+        x1 = last.x1 - helvetica.text_length(" " * blanks, last.size)
+        spans = spans[:-1] + [replace(last, text=last.text.rstrip(), x1=max(x1, last.x0 + 1))]
+    return spans
 
 
 def _style(span: dict, links, helvetica) -> Style:
@@ -265,6 +326,8 @@ def _take_underlines(fragments: list[_Fragment], art: list[Art]) -> list[Art]:
     """Turn lines drawn under text of the same colour into underlined text."""
     remaining = []
     for item in art:
+        if item.fill and item.height < 1.6 and 6 < item.width and _underline_words(fragments, item):
+            continue
         spans = []
         if item.fill and item.height < 1.6 and item.width > 6:
             spans = [
@@ -279,6 +342,36 @@ def _take_underlines(fragments: list[_Fragment], art: list[Art]) -> list[Art]:
         for f, i in spans:
             f.spans[i] = replace(f.spans[i], style=replace(f.spans[i].style, underline=True))
     return remaining
+
+
+def _underline_words(fragments: list[_Fragment], line: Art) -> bool:
+    """Underline the words above *line* when it covers only a part of a longer text."""
+    for f in fragments:
+        for i, span in enumerate(f.spans):
+            if not (
+                -0.5 <= line.y - f.baseline <= 0.35 * span.size
+                and span.x0 - 1 <= line.x and line.x + line.width <= span.x1 + 1
+                and line.width < 0.9 * (span.x1 - span.x0)
+            ):
+                continue
+            scale = (span.x1 - span.x0) / max(_width(span.text), 1e-6)
+            pieces: list[_Span] = []
+            end = 0
+            for word in re.finditer(r"\s*\S+\s*", span.text):
+                x0, x1 = (span.x0 + scale * _width(span.text[:at]) for at in (end, word.end()))
+                under = line.x - 2 <= (x0 + x1) / 2 <= line.x + line.width + 2
+                pieces.append(replace(
+                    span, text=word[0], x0=x0, x1=x1,
+                    style=replace(span.style, underline=under or span.style.underline),
+                ))
+                end = word.end()
+            f.spans[i:i + 1] = [
+                replace(part[0], text="".join(s.text for s in part), x1=part[-1].x1)
+                for _, group in itertools.groupby(pieces, key=lambda s: s.style.underline)
+                for part in [list(group)]
+            ]
+            return True
+    return False
 
 
 def _copies_of_first_page(pages: list[list[_Fragment]]) -> bool:
@@ -314,7 +407,7 @@ def _split_bands(fragments: list[_Fragment], rules: list[float], x0: float, x1: 
     if len(rules) < 3:
         return _split_blocks(fragments, x0, x1)
     blocks: list = []
-    edges = [float("-inf"), *rules, float("inf")]
+    edges = [float("-inf"), *sorted({*rules, *(_above_heading(fragments, y) for y in rules)}), float("inf")]
     for upper, lower in zip(edges, edges[1:]):
         band = [f for f in fragments if upper <= (f.y0 + f.y1) / 2 < lower]
         for block in _split_blocks(band, x0, x1, banded=True):
@@ -323,6 +416,20 @@ def _split_bands(fragments: list[_Fragment], rules: list[float], x0: float, x1: 
             else:
                 blocks.append(block)
     return blocks
+
+
+def _above_heading(fragments: list[_Fragment], rule: float) -> float:
+    """Move the split above a single line that the rule underlines."""
+    above = sorted((f for f in fragments if f.baseline < rule), key=lambda f: f.baseline)
+    if len(above) < 2:
+        return rule
+    heading, before = above[-1], above[-2]
+    if (
+        rule - heading.baseline < 0.9 * heading.size and len(heading.text.split()) <= 4
+        and heading.y0 - before.y1 > rule - heading.baseline
+    ):
+        return heading.y0 - 0.5
+    return rule
 
 
 def _split_blocks(
@@ -489,12 +596,44 @@ def _join_touching(fragments: list[_Fragment]) -> list[_Fragment]:
         elif sentence_gap:
             spans = [replace(spans[0], text=" " + spans[0].text.lstrip())] + spans[1:]
         joined[-1] = _Fragment(
-            last.spans + spans, last.baseline, min(last.y0, f.y0), max(last.y1, f.y1),
+            last.spans + spans, last.baseline, min(last.y0, f.y0), max(last.y1, f.y1), last.has_icon,
         )
     return joined
 
 
-def _take_bullet(row: _Row, dots: list[Art], used: set[int]) -> tuple[str, float, float, Style] | None:
+def _use_dot(dots: list[Art], number: int, used: set[int]) -> None:
+    """Mark a dot as used, with the other pieces it may be drawn in."""
+    dot = dots[number]
+    used.update(
+        i for i, d in enumerate(dots) if abs(d.x - dot.x) < 6 and abs(d.y + d.height / 2 - dot.y - dot.height / 2) < 2
+    )
+
+
+def _dot_style(style: Style, dot: Art) -> Style:
+    """Style of a bullet character as large as *dot*."""
+    size = max(style.size, min(1.4 * style.size, dot.height / 0.36))
+    return replace(style, color=dot.fill or style.color, size=round(2 * size) / 2, underline=False, link="")
+
+
+def _dot_before(x: float, row: _Row, rows: list[_Row], dots: list[Art], used: set[int]) -> int | None:
+    """The dot in front of *x* that is nearer to *row* than to any other row."""
+    def distance(r: _Row, y: float) -> float:
+        return abs(r.baseline - 0.35 * r.size - y)
+
+    for i, dot in enumerate(dots):
+        middle = dot.y + dot.height / 2
+        if (
+            i not in used and 0 < x - dot.x < 26
+            and row.baseline - 1.2 * row.size < middle < row.baseline + 0.45 * row.size
+            and not any(distance(r, middle) < distance(row, middle) - 0.5 for r in rows)
+        ):
+            return i
+    return None
+
+
+def _take_bullet(
+    row: _Row, rows: list[_Row], dots: list[Art], used: set[int],
+) -> tuple[str, float, float, Style] | None:
     """Remove a leading bullet from *row*: (glyph, bullet x, text x, style)."""
     first = row.fragments[0]
     text = first.text
@@ -517,15 +656,21 @@ def _take_bullet(row: _Row, dots: list[Art], used: set[int]) -> tuple[str, float
                     first.spans = first.spans[1:]
                 first.spans[0] = replace(first.spans[0], text=first.spans[0].text.lstrip())
         return glyph, x, row.x0, style
-    for i, dot in enumerate(dots):
-        middle = dot.y + dot.height / 2
-        if (
-            i not in used and 0 < row.x0 - dot.x < 26
-            and row.baseline - row.size < middle < row.baseline + 0.45 * row.size
-        ):
-            used.add(i)
-            return "•", dot.x, row.x0, replace(first.spans[0].style, color=dot.fill or first.spans[0].style.color)
-    return None
+    number = _dot_before(row.x0, row, rows, dots, used)
+    if number is None:
+        return None
+    _use_dot(dots, number, used)
+    return "•", dots[number].x, row.x0, _dot_style(first.spans[0].style, dots[number])
+
+
+def _take_inner_bullets(row: _Row, rows: list[_Row], dots: list[Art], used: set[int]) -> None:
+    """Lists in several columns: put the dots between the items into the text."""
+    for fragment in row.fragments[1:]:
+        number = _dot_before(fragment.x0, row, rows, dots, used)
+        if number is not None:
+            _use_dot(dots, number, used)
+            first = fragment.spans[0]
+            fragment.spans[0] = replace(first, text="• " + first.text, x0=dots[number].x)
 
 
 def _width(text: str) -> float:
@@ -546,11 +691,25 @@ def _row_runs(row: _Row) -> list[Run]:
             if (
                 previous is not None and span.x0 - previous.x1 > 0.18 * span.size
                 and not text[:1].isspace() and not previous.text[-1:].isspace()
+                and not (span.style.link and span.style.link == previous.style.link)
             ):
                 text = " " + text
             runs.append(Run(text, span.style))
             previous = span
-    return runs
+    return _close_addresses(runs)
+
+
+def _close_addresses(runs: list[Run]) -> list[Run]:
+    """Remove blanks inside web and mail addresses; some PDFs hide them under the letters."""
+    result: list[Run] = []
+    for linked, group in itertools.groupby(runs, key=lambda r: bool(r.style.link)):
+        part = list(group)
+        text = "".join(r.text for r in part).strip()
+        if linked and " " in text and _SPACED_ADDRESS.fullmatch(text):
+            part = [replace(r, text=r.text.replace(" ", "")) for r in part]
+            part = [r for r in part if r.text]
+        result += part
+    return result
 
 
 def _continues(draft: _Draft, row: _Row, runs: list[Run], right: float) -> bool:
@@ -558,7 +717,7 @@ def _continues(draft: _Draft, row: _Row, runs: list[Run], right: float) -> bool:
     previous = draft.rows[-1]
     pitch = row.baseline - previous.baseline
     last, first = draft.runs[-1].style, runs[0].style
-    if abs(row.size - previous.size) > 0.6 or last.color != first.color:
+    if row.fragments[0].has_icon or abs(row.size - previous.size) > 0.6 or last.color != first.color:
         return False
     if len(draft.rows) > 1 and abs(pitch - (draft.rows[1].baseline - draft.rows[0].baseline)) > 1.2:
         return False
@@ -598,12 +757,26 @@ def _continues(draft: _Draft, row: _Row, runs: list[Run], right: float) -> bool:
     return True
 
 
+def _is_middle_of(draft: _Draft, row: _Row, bullet_x: float) -> bool:
+    """True when the bullet of *row* is centred beside the paragraph that *draft* starts."""
+    previous = draft.rows[-1]
+    return (
+        not draft.bullet and not draft.tab_fragments and len(draft.rows) <= 3
+        and len(previous.fragments[0].text.split()) >= 3
+        and draft.text_x > bullet_x + 4 and abs(draft.text_x - row.x0) < 3
+        and draft.runs[-1].style == row.fragments[0].spans[0].style
+        and row.baseline - previous.baseline < 2.1 * row.size
+        and not re.search(r"[.!?:;]$|@|www\.|\.com\b|\d{3}", "".join(r.text for r in draft.runs).strip())
+    )
+
+
 def _build_flow(fragments, x0: float, x1: float, dots: list[Art], used: set[int]) -> Flow:
     rows = _rows(fragments)
     right = max(r.x1 for r in rows)
     drafts: list[_Draft] = []
     for row in rows:
-        bullet = _take_bullet(row, dots, used)
+        bullet = _take_bullet(row, rows, dots, used)
+        _take_inner_bullets(row, rows, dots, used)
         runs = _row_runs(row)
         if (
             drafts and not bullet and len(row.fragments) == 1 and not drafts[-1].tab_fragments
@@ -615,11 +788,32 @@ def _build_flow(fragments, x0: float, x1: float, dots: list[Art], used: set[int]
             draft.runs += runs
             draft.rows.append(row)
             continue
+        if bullet and drafts and _is_middle_of(drafts[-1], row, bullet[1]):
+            draft = drafts[-1]
+            draft.runs += [Run(" ", draft.runs[-1].style), *runs]
+            draft.rows.append(row)
+            draft.bullet, draft.bullet_x, _, draft.bullet_style = bullet
+            continue
         glyph, bullet_x, text_x, bullet_style = bullet or ("", 0.0, row.x0, None)
         drafts.append(_Draft(
             [row], runs, text_x, glyph, bullet_x, bullet_style, row.fragments[1:],
         ))
+    for draft in drafts:
+        if not draft.bullet and len(draft.rows) > 1:
+            _take_centred_dot(draft, dots, used)
     return Flow([_finish(d, x0, x1, right) for d in drafts], x0, x1)
+
+
+def _take_centred_dot(draft: _Draft, dots: list[Art], used: set[int]) -> None:
+    """A bullet can stand beside the middle of the paragraph, between two lines."""
+    first, last = draft.rows[0], draft.rows[-1]
+    for i, dot in enumerate(dots):
+        middle = dot.y + dot.height / 2
+        if i not in used and 4 < draft.text_x - dot.x < 26 and first.baseline - first.size < middle < last.baseline:
+            _use_dot(dots, i, used)
+            draft.bullet, draft.bullet_x = "•", dot.x
+            draft.bullet_style = _dot_style(draft.runs[0].style, dot)
+            return
 
 
 def _finish(draft: _Draft, x0: float, x1: float, right: float) -> Paragraph:
@@ -747,19 +941,24 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
     art = _place_separators(blocks, art, left, right)
 
     used_dots = {id(dots[i]) for i in used}
+    taken = [dots[i] for i in used]
     paragraphs = [(flow, p) for flow in iter_flows(blocks) for p in flow.paragraphs]
     pinned, repeated = [], []
     width, height = page.rect.width, page.rect.height
     for item in art:
-        if id(item) in used_dots:
+        if id(item) in used_dots or (max(item.width, item.height) < 6 and any(
+            abs(item.x - d.x) < 6 and abs(item.y - d.y) < 2 for d in taken
+        )):
             continue
         if item.height > 0.9 * height:
             repeated.append(item)
-        elif item.height > 0.16 * height or item.width > 0.95 * width or _is_foot_band(
-            item, width, height, text_end,
+        elif (
+            item.height > 0.16 * height or item.width > 0.95 * width
+            or _is_foot_band(item, width, height, text_end)
+            or (item.height > 5 and item.y + item.height > min(height - 2, max(text_end + 12, 0.9 * height)))
         ):
             pinned.append(item)
-        elif not _attach(item, paragraphs):
+        elif not (_attach_behind(item, fragments, paragraphs) or _attach(item, paragraphs)):
             pinned.append(item)
     _detach_rules(blocks)
     _set_gaps(blocks, top)
@@ -782,9 +981,9 @@ def _place_separators(blocks: list, art: list[Art], left: float, right: float) -
         ends = [max(p.bottom for f in iter_flows([b]) for p in f.paragraphs) for b in blocks]
         starts = [min(p.top for f in iter_flows([b]) for p in f.paragraphs) for b in blocks]
         at = next((
-            i for i in range(1, len(blocks))
-            if ends[i - 1] - 2 <= item.y <= starts[i] + 2
-            and (isinstance(blocks[i - 1], Columns) or isinstance(blocks[i], Columns))
+            i for i in range(1, len(blocks) + 1)
+            if ends[i - 1] - 2 <= item.y and (i == len(blocks) or item.y <= starts[i] + 2)
+            and any(isinstance(b, Columns) for b in blocks[i - 1:i + 1])
         ), None)
         if at is None:
             remaining.append(item)
@@ -831,7 +1030,8 @@ def _set_gaps(blocks: list, y: float) -> float:
 def _is_foot_band(art: Art, width: float, height: float, text_end: float) -> bool:
     """A filled band with the last text of the page on it."""
     return (
-        art.y > 0.75 * height and art.width > 0.5 * width and art.height > 12
+        art.fill != "FFFFFF"           # only the paper behind a line
+        and art.y > 0.75 * height and art.width > 0.5 * width and art.height > 12
         and art.y + art.height > text_end - 6
     )
 
@@ -955,6 +1155,25 @@ def _label_rows(block: Columns) -> list[tuple[list[Paragraph], list[Paragraph]]]
         previous = start
     rows[-1][1].extend(right[max(previous, 0):])
     return rows if len(rows) > 1 else None
+
+
+def _attach_behind(art: Art, fragments: list[_Fragment], paragraphs: list[tuple[Flow, Paragraph]]) -> bool:
+    """Attach an icon that stands closely behind a line, as in right-aligned contact details."""
+    if not (2 < art.height <= 24 and art.width <= 24):
+        return False
+    middle = art.y + art.height / 2
+    level = [f for f in fragments if f.baseline - 1.2 * f.size < middle < f.baseline + 0.4 * f.size]
+    before = [f for f in level if -1 <= art.x - f.x1 < 14]
+    if not before:
+        return False
+    nearest = max(before, key=lambda f: f.x1)
+    if any(-1 <= f.x0 - (art.x + art.width) <= art.x - nearest.x1 for f in level):
+        return False
+    for flow, p in paragraphs:
+        if flow.x0 - 2 <= nearest.x0 <= flow.x1 and p.top - 2 <= nearest.baseline <= p.bottom + 2:
+            p.art.append(art)
+            return True
+    return False
 
 
 def _attach(art: Art, paragraphs: list[tuple[Flow, Paragraph]]) -> bool:

@@ -10,6 +10,7 @@ from docx.oxml.ns import nsdecls, qn
 from docx.shared import Pt, RGBColor
 
 from tailor.rendering.engines.flow.model import (
+    iter_flows,
     Art, Columns, Flow, FlowDocument, PageGroup, Paragraph, Run, Style,
 )
 
@@ -116,7 +117,13 @@ class _Writer:
     def _write_columns(self, container, block: Columns, left: float) -> None:
         columns = block.columns
         edges = [c.x0 for c in columns] + [columns[-1].x1 + _SLACK]
+        for i, column in enumerate(columns[1:], start=1):      # text left of its cell is cut off
+            bullets = [p.bullet_x - 1 for f in iter_flows(column.blocks) for p in f.paragraphs if p.bullet]
+            edges[i] = max(edges[i - 1] + 20, min([edges[i], *bullets]))
         table = container.add_table(1, len(columns))
+        added = table._tbl.getnext()
+        if added is not None and added.tag == qn("w:p"):      # python-docx adds one after a nested table
+            added.getparent().remove(added)
         properties = table._tbl.tblPr
         for child in list(properties):
             properties.remove(child)
@@ -130,10 +137,10 @@ class _Writer:
         widths = [b - a for a, b in zip(edges, edges[1:])]
         for grid, width in zip(table._tbl.tblGrid.findall(qn("w:gridCol")), widths):
             grid.set(qn("w:w"), _twips(width))
-        for cell, column, width in zip(table.rows[0].cells, columns, widths):
+        for cell, column, width, x0 in zip(table.rows[0].cells, columns, widths, edges):
             cell.width = Pt(width)
             empty = cell.paragraphs[0]
-            self._write_blocks(cell, column.blocks, column.x0, column.x0 + width)
+            self._write_blocks(cell, column.blocks, x0, x0 + width)
             if cell._tc[-1].tag == qn("w:p") and len(cell.paragraphs) > 1:
                 empty._p.getparent().remove(empty._p)
             else:  # a cell must end with a paragraph

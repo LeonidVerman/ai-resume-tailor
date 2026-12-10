@@ -12,7 +12,7 @@ from tailor.rendering.engines.flow.model import Art
 _DPI = 200
 _LEFT_REACH = 40.0             # bullets and icons are at most this far left of the text
 _DOT_REACH = 28.0
-_RULE_REACH = 34.0             # rules are at most this far below the text
+_RULE_REACH = 60.0             # rules are at most this far below the text
 _DIFFERENT = 60                # summed RGB distance of a visible detail
 _DOT = (1.2, 6.0)
 _ICON_MAX = 22.0
@@ -77,17 +77,24 @@ def _distance(a, b) -> int:
     return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
 
 
-def lift_details(page, rect, lines: list[tuple[float, float, float, float]]) -> tuple[bytes, list[Art], list[Art]]:
+def lift_details(
+    page, rect, lines: list[tuple[float, float, float, float]], known: list[Art],
+) -> tuple[bytes, list[Art], list[Art]]:
     """Return (cleaned picture, bullet dots, rules and icons).
 
     *page* is the page without text, *rect* the area of the picture, and *lines*
-    are the text lines as (x0, x1, baseline, font size).
+    are the text lines as (x0, x1, baseline, font size).  *known* dots are artwork
+    of their own and only have to disappear from the picture.
     """
     picture = _Picture(page, rect)
     dots: list[Art] = []
     details: list[Art] = []
     if picture.is_busy():
         return picture.pix.tobytes("png"), dots, details
+    for dot in known:
+        box = picture.clamp((*picture.to_pixel(dot.x, dot.y), *picture.to_pixel(dot.x + dot.width, dot.y + dot.height)))
+        if box[0] < box[2] and box[1] < box[3]:
+            picture.erase(box, picture.color(max(0, box[0] - 4), (box[1] + box[3]) // 2), margin=2)
     for line in lines:
         _lift_band_behind(picture, *line, details)
     for x0, _, baseline, size in lines:
@@ -113,7 +120,7 @@ def _lift_left_of_line(picture: _Picture, window: Box, dots: list[Art], details:
     if len(components) > 2:
         return  # a pattern
     for box, count in components:
-        if box[0] <= x0 or box[1] <= y0 or box[2] >= x1 or box[3] >= y1:
+        if 0 < box[0] <= x0 or 0 < box[1] <= y0 or x1 <= box[2] < picture.width or y1 <= box[3] < picture.height:
             continue  # part of something larger, such as a divider
         width, height = ((box[2] - box[0]) / picture.scale, (box[3] - box[1]) / picture.scale)
         filled = count / ((box[2] - box[0]) * (box[3] - box[1]))
