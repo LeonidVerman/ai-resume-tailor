@@ -144,6 +144,86 @@ def test_lost_template_text_is_reported(tmp_path):
     ]
 
 
+_ROLE_TEMPLATE = [
+    "Summary", "Old summary.",
+    "Experience",
+    "Acme Corp, Berlin", "Senior Engineer", "March 2020 - Present",
+    "Joined as the first engineer and grew the team across two European offices.",
+    "• Did old things.",
+    "Technologies: Java, Oracle, Struts",
+    "Education", "Technical University of Munich, Computer Science",
+]
+_ROLE_LLM = """Professional Summary
+Backend engineer.
+
+Experience
+Acme Corp, Berlin
+{title}
+{dates}
+- Rebuilt the invoice pipeline and cut monthly processing time by half.
+
+Education
+None
+"""
+_ROLE_OUTPUT = [
+    "Summary", "Backend engineer.", "Experience",
+    "Acme Corp, Berlin", "Senior Engineer", "March 2020 - Present",
+    "Joined as the first engineer and grew the team across two European offices.",
+    "• Rebuilt the invoice pipeline and cut monthly processing time by half.",
+    "Technologies: Java, Oracle, Struts",
+    "Education", "Technical University of Munich, Computer Science",
+]
+
+
+def _check_role(tmp_path, output, title="Senior Engineer", dates="March 2020 - Present"):
+    return check_injected_lines(
+        _ROLE_LLM.format(title=title, dates=dates),
+        _docx(tmp_path / "out.docx", output), _pdf(tmp_path / "out.pdf", output),
+        _docx(tmp_path / "template.docx", _ROLE_TEMPLATE),
+    )
+
+
+def test_role_identity_and_dropped_originals_kept(tmp_path):
+    result = _check_role(tmp_path, _ROLE_OUTPUT)
+    assert result.passed, result.to_dict()
+    assert result.identity_expected == 3
+    assert result.originals_expected == 2
+
+
+@pytest.mark.parametrize("line", ["Acme Corp, Berlin", "Senior Engineer", "March 2020 - Present"])
+def test_lost_company_title_or_date_is_reported(tmp_path, line):
+    result = _check_role(tmp_path, [x for x in _ROLE_OUTPUT if x != line])
+    assert result.identity_lost == [line]
+
+
+@pytest.mark.parametrize("changed", [
+    {"title": "Principal Platform Architect"}, {"dates": "March 2016 - Present"},
+])
+def test_llm_changes_to_title_or_date_must_not_reach_the_output(tmp_path, changed):
+    assert _check_role(tmp_path, _ROLE_OUTPUT, **changed).identity_changed == []
+
+    (new,), old = changed.values(), {"title": "Senior Engineer", "dates": "March 2020 - Present"}
+    output = [new if x == old[next(iter(changed))] else x for x in _ROLE_OUTPUT]
+    assert _check_role(tmp_path, output, **changed).identity_changed == [new]
+
+
+@pytest.mark.parametrize("start", ["Joined as", "Technologies:"])
+def test_original_must_stay_when_the_llm_dropped_it(tmp_path, start):
+    result = _check_role(tmp_path, [x for x in _ROLE_OUTPUT if not x.startswith(start)])
+    assert [o.startswith(start) for o in result.originals_lost] == [True]
+
+
+def test_rewritten_tech_line_replaces_the_original(tmp_path):
+    llm = _ROLE_LLM.format(title="Senior Engineer", dates="March 2020 - Present").replace(
+        "\n\nEducation", "\nTechnologies: Java, Oracle, Kotlin\n\nEducation")
+    output = [x.replace("Struts", "Kotlin") for x in _ROLE_OUTPUT]
+    result = check_injected_lines(
+        llm, _docx(tmp_path / "out.docx", output), _pdf(tmp_path / "out.pdf", output),
+        _docx(tmp_path / "template.docx", _ROLE_TEMPLATE),
+    )
+    assert result.passed, result.to_dict()
+
+
 def test_grade_reports_the_check_without_changing_the_composite(tmp_path):
     gen = tmp_path / "gen.json"
     gen.write_text(json.dumps({"llm_response": {"resume": _LLM}}), encoding="utf-8")

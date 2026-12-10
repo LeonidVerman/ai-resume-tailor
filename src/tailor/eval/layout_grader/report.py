@@ -71,6 +71,12 @@ def injected_lines_totals(grades: list[SampleGrade]) -> dict:
         "missing": sum(len(r["missing"]) for r in results),
         "template_expected": sum(r["template_expected"] for r in results),
         "template_lost": sum(len(r["template_lost"]) for r in results),
+        "identity_expected": sum(r["identity_expected"] for r in results),
+        "identity_wrong": sum(
+            len(r["identity_lost"]) + len(r["identity_changed"]) for r in results
+        ),
+        "originals_expected": sum(r["originals_expected"] for r in results),
+        "originals_lost": sum(len(r["originals_lost"]) for r in results),
     }
 
 
@@ -84,7 +90,11 @@ def format_injected_lines(result: dict) -> str:
     return (
         f"{'OK' if result['passed'] else 'INCOMPLETE'}  "
         f"LLM lines missing {len(result['missing'])}/{result['expected']}{detail}, "
-        f"template lines lost {len(result['template_lost'])}/{result['template_expected']}"
+        f"template lines lost {len(result['template_lost'])}/{result['template_expected']}, "
+        f"titles/companies/dates wrong "
+        f"{len(result['identity_lost']) + len(result['identity_changed'])}/{result['identity_expected']}, "
+        f"dropped intros/tech lines not kept "
+        f"{len(result['originals_lost'])}/{result['originals_expected']}"
     )
 
 
@@ -184,8 +194,13 @@ def write_summary_txt(
             lines.append(f"      {format_injected_lines(g.injected_lines)}")
             for m in g.injected_lines["missing"]:
                 lines.append(f"      missing   {m['section']}: {m['text'][:100]}")
-            for text in g.injected_lines["template_lost"]:
-                lines.append(f"      lost      template: {text[:100]}")
+            for key, label in (
+                ("template_lost", "lost      template"),
+                ("identity_lost", "lost      title/company/date"),
+                ("identity_changed", "changed   title/company/date"),
+                ("originals_lost", "not kept  intro/tech line"),
+            ):
+                lines += [f"      {label}: {text[:100]}" for text in g.injected_lines[key]]
         lines.append("")
 
     fc_freq = aggregate.get("failure_class_frequency", {})

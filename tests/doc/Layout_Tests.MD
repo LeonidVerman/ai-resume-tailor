@@ -428,8 +428,10 @@ DOCX- and PDF-origin samples, and does not change the composite score. Rules:
 | Content | Must be in the output |
 |---|---|
 | Summary, Skills | LLM text, also when the template has no such section |
-| Experience bullets, role intros, labelled lines ("Tech Stack: ...") | LLM text |
-| Section headings, job titles, companies, dates | template text (not checked yet) |
+| Experience bullets | LLM text |
+| Role intros, labelled lines ("Tech Stack: ...") | LLM text; the template's line when the LLM dropped it |
+| Job titles, companies, dates | template text, even if the LLM changed it |
+| Section headings | template text (not checked yet) |
 | Education, certifications, languages, websites, contact sections, email addresses | template text, even if the LLM rewrote it |
 
 `summary.txt` lists every missing line; each grade JSON has them under `injected_lines`.

@@ -67,7 +67,9 @@ def _print_content_totals(grades: list[SampleGrade]) -> None:
     print(
         f"         content: {t['passed']}/{t['checked']} complete | "
         f"LLM lines missing {t['missing']}/{t['expected']} | "
-        f"template lines lost {t['template_lost']}/{t['template_expected']}"
+        f"template lines lost {t['template_lost']}/{t['template_expected']} | "
+        f"titles/companies/dates wrong {t['identity_wrong']}/{t['identity_expected']} | "
+        f"dropped intros/tech lines not kept {t['originals_lost']}/{t['originals_expected']}"
         + (f" | {not_checked} NOT CHECKED" if not_checked else "")
     )
 

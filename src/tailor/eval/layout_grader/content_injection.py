@@ -604,6 +604,14 @@ _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+\w")
 _LETTER_SPACED_RE = re.compile(r"(?:\S\s{1,3}){3,}\S")
 _PROSE_MIN_WORDS = 9
+_IDENTITY_MAX_WORDS = 14
+_TECH_LINE_RE = re.compile(
+    r"^\s*(?:[\w ]{0,14}\b)?(?:tech(?:nical|nology)?\s*stack|technologies|tools|stack|environment)"
+    r"\b[^:]{0,12}:\s*\S", re.IGNORECASE,
+)
+_PLACEHOLDER_RE = re.compile(
+    r"lorem ipsum|summarize your|key responsibilities|add your|describe your", re.IGNORECASE,
+)
 
 
 @dataclass
@@ -619,10 +627,21 @@ class InjectedLinesResult:
     missing: list[ExpectedLine] = field(default_factory=list)
     template_expected: int = 0
     template_lost: list[str] = field(default_factory=list)
+    # Role titles, companies and dates of the template.
+    identity_expected: int = 0
+    identity_lost: list[str] = field(default_factory=list)
+    # Titles, companies or dates taken from the LLM although they differ from the template.
+    identity_changed: list[str] = field(default_factory=list)
+    # Role intros and tech stack lines the LLM dropped, so the original must stay.
+    originals_expected: int = 0
+    originals_lost: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
-        return not self.missing and not self.template_lost
+        return not (
+            self.missing or self.template_lost or self.identity_lost
+            or self.identity_changed or self.originals_lost
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -631,6 +650,11 @@ class InjectedLinesResult:
             "missing": [vars(m) for m in self.missing],
             "template_expected": self.template_expected,
             "template_lost": self.template_lost,
+            "identity_expected": self.identity_expected,
+            "identity_lost": self.identity_lost,
+            "identity_changed": self.identity_changed,
+            "originals_expected": self.originals_expected,
+            "originals_lost": self.originals_lost,
         }
 
 
@@ -660,7 +684,12 @@ def _collapse_letter_spacing(line: str) -> str:
 
 
 def expected_llm_lines(llm_text: str) -> list[ExpectedLine]:
-    """Lines of the LLM output that must reach the document.
+    """Lines of the LLM output that must reach the document."""
+    return _split_llm_lines(llm_text)[0]
+
+
+def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[str]]:
+    """Return (lines that must reach the document, role identity lines).
 
     Only Summary, Experience and Skills are rewritten.  Inside Experience, role
     titles, companies and dates come from the template; bullets, role intros
@@ -675,11 +704,14 @@ def expected_llm_lines(llm_text: str) -> list[ExpectedLine]:
     bullets = {_squash(line) for line in lines if _BULLET_LINE_RE.match(line)}
 
     expected: list[ExpectedLine] = []
+    identity: list[str] = []
     for section in parse_llm_output("\n".join(lines)):
         if section.semantic_type not in ("summary", "experience", "skills"):
             continue
         content = list(section.body_lines)
         for role in section.roles:
+            if section.semantic_type == "experience":
+                identity.append(role.header)
             content += role.meta_lines + role.bullets
         for text in content:
             if len(_squash(text)) < 4:
@@ -693,9 +725,80 @@ def expected_llm_lines(llm_text: str) -> list[ExpectedLine]:
             elif len(text.split()) >= _PROSE_MIN_WORDS and not _YEAR_RE.search(text):
                 kind = "prose"
             else:
-                continue  # role title, company or dates: template text
+                identity.append(text)  # role title, company or dates: template text
+                continue
             expected.append(ExpectedLine(section.semantic_type, kind, text.strip()))
-    return expected
+    return expected, identity
+
+
+def _word_set(text: str) -> set[str]:
+    """Words for comparing two wordings of the same line; numbers are excluded."""
+    words = map(_squash, re.split(r"[\s|,;:/()\u2010-\u2015●•-]+", text))
+    return {w for w in words if len(w) > 2 and not w.isdigit()}
+
+
+def _docx_paragraphs(docx_path: str) -> list[tuple[str, bool]]:
+    """(text, is_bullet) of every paragraph, with tabs and line breaks as newlines."""
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    result: list[tuple[str, bool]] = []
+    for p in Document(docx_path).element.body.iter(qn("w:p")):
+        if any(a.tag.endswith("}Fallback") for a in p.iterancestors()):
+            continue
+        text = ""
+        for el in p.iter(qn("w:t"), qn("w:tab"), qn("w:br")):
+            if next(el.iterancestors(qn("w:p"))) is not p:
+                continue  # belongs to a text box nested in this paragraph
+            if el.tag == qn("w:t"):
+                text += el.text or ""
+            elif el.getparent().tag == qn("w:r"):
+                text += "\n"
+        if text.strip():
+            is_bullet = p.find(".//" + qn("w:numPr")) is not None or bool(_BULLET_LINE_RE.match(text))
+            result.append((text, is_bullet))
+    return result
+
+
+def _template_role_lines(
+    template_docx_path: str, llm_identity: list[str],
+) -> tuple[list[str], list[str]]:
+    """Return (identity lines, role intros and tech stack lines) of the template.
+
+    Identity lines are short template lines that match a title, company or date
+    line of the LLM output.  An intro is prose between a role's identity lines
+    and its first bullet.
+    """
+    llm_words = [_word_set(line) for line in llm_identity]
+    llm_years = [set(_YEAR_RE.findall(line)) for line in llm_identity]
+    identity: list[str] = []
+    adjuncts: list[str] = []
+    paragraphs = _docx_paragraphs(template_docx_path)
+    last_identity = None
+    for i, (text, is_bullet) in enumerate(paragraphs):
+        if _PLACEHOLDER_RE.search(text):
+            continue
+        for line in filter(None, map(str.strip, text.split("\n"))):
+            if is_bullet or len(line.split()) > _IDENTITY_MAX_WORDS or len(_squash(line)) < 4:
+                continue
+            words, years = _word_set(line), set(_YEAR_RE.findall(line))
+            if (words and any(len(words & w) / len(words) >= 0.75 for w in llm_words)) or (
+                years and any(years <= y for y in llm_years)
+            ):
+                identity.append(line)
+                last_identity = i
+        if last_identity is None or is_bullet or last_identity == i:
+            continue
+        is_intro = (
+            i - last_identity == 1
+            and len(text.split()) >= _PROSE_MIN_WORDS
+            and i + 1 < len(paragraphs)
+            and paragraphs[i + 1][1]
+        )
+        # A tech stack line belongs to a role when role lines follow or bullets precede it.
+        if is_intro or (_TECH_LINE_RE.match(text) and paragraphs[i - 1][1]):
+            adjuncts.append(" ".join(text.split()))
+    return list(dict.fromkeys(identity)), list(dict.fromkeys(adjuncts))
 
 
 def _all_docx_text(docx_path: str) -> str:
@@ -745,11 +848,23 @@ def check_injected_lines(
     def present(line: str) -> bool:
         return min(_line_coverage(line, o) for o in outputs) >= _LINE_PRESENT_THRESHOLD
 
-    expected = expected_llm_lines(llm_text)
+    def template_line_present(line: str) -> bool:
+        # Short template lines may be split across table cells, so finding all
+        # their words (and years) is enough.
+        return present(line) or all(
+            _has_all_words(line, o) and all(y in o for y in _YEAR_RE.findall(line))
+            for o in outputs
+        )
+
+    expected, llm_identity = _split_llm_lines(llm_text)
+    identity, adjuncts = _template_role_lines(template_docx_path, llm_identity)
     verbatim = _template_verbatim_lines(template_docx_path)
     if template_pdf_path:
         source = _squash(_pdf_text(template_pdf_path))
-        verbatim = [v for v in verbatim if _line_coverage(v, source) >= _LINE_PRESENT_THRESHOLD]
+        verbatim, identity, adjuncts = (
+            [v for v in lines if _line_coverage(v, source) >= _LINE_PRESENT_THRESHOLD]
+            for lines in (verbatim, identity, adjuncts)
+        )
     # The template parser can file job bullets under another section; text the
     # LLM rewrote is checked as an LLM line, not as template text.
     rewritten = [_tokenize(e.text) for e in expected if e.section == "experience"]
@@ -758,14 +873,29 @@ def check_injected_lines(
         if not any(_recall(tokens, _tokenize(v)) >= 0.5 for tokens in rewritten)
     ]
 
+    # A dropped intro or tech stack line is one no LLM line of the section rewrites.
+    rewritten_words = [_word_set(e.text) for e in expected if e.section == "experience"]
+    dropped = [
+        a for a in adjuncts
+        if not any(len(_word_set(a) & w) >= 0.4 * len(_word_set(a)) for w in rewritten_words)
+    ]
+    # Words of an LLM title, company or date line that the template does not have.
+    template_text = _squash(_all_docx_text(template_docx_path))
+    identity_changed = []
+    for line in llm_identity:
+        new_words = [w for w in _word_set(line) if w not in template_text]
+        new_words += [y for y in _YEAR_RE.findall(line) if y not in template_text]
+        if new_words and present(line):
+            identity_changed.append(line)
+
     return InjectedLinesResult(
         expected=len(expected),
         missing=[e for e in expected if not present(e.text)],
         template_expected=len(verbatim),
-        # Short template lines may be split across table cells, so finding all
-        # their words is enough.
-        template_lost=[
-            v for v in verbatim
-            if not present(v) and not all(_has_all_words(v, o) for o in outputs)
-        ],
+        template_lost=[v for v in verbatim if not template_line_present(v)],
+        identity_expected=len(identity),
+        identity_lost=[v for v in identity if not template_line_present(v)],
+        identity_changed=identity_changed,
+        originals_expected=len(dropped),
+        originals_lost=[a for a in dropped if not present(a)],
     )
