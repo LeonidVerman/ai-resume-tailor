@@ -23,10 +23,12 @@ _PAGE_NUMBER = re.compile(r"^(page\s*)?\d+(\s*(of|/)\s*\d+)?$", re.IGNORECASE)
 
 # Text that starts a new item, however full the line above is.
 _NEW_ITEM = re.compile(
-    r"^(\+?\(?\d[\d\s().-]{6,}$|\S+@\S+$|https?://|www\.|\d{1,2}[.)]\s|[A-Z][\w &/]{1,24}:\s"
+    r"^(\+?\(?\d[\d\s().-]{6,}$|\S+@\S+\.\w|https?://|www\.|[\w-]+\.(com|org|net|io|me|ca)\b|\d{1,2}[.)]\s|[A-Z][\w &/]{1,24}:\s"
     r"|(19|20)\d\d\s*[-–—]|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+(19|20)\d\d)",
     re.IGNORECASE,
 )
+_YEAR_TEXT = re.compile(r"\b(19|20)(\d\d|XX)\b")
+_PHONE = re.compile(r"\d{3}[\s.)-]+\d{3}")
 _CONTINUES = re.compile(r"([,&/(–-]|\b(and|or|of|the|a|an|to|in|for|with|on|at|by|from|as|that|which))$")
 _ICON_FONT = re.compile(r"awesome|icon|glyph|dingbat|webdings", re.IGNORECASE)
 
@@ -112,18 +114,21 @@ def read_pdf(data: bytes) -> FlowDocument:
     top = max(0.0, min(tops) - 3)
 
     groups = []
-    for page, blank, frs, icons in pages:
+    for number, (page, blank, frs, icons) in enumerate(pages):
         blank.add_redact_annot(blank.rect)
         blank.apply_redactions(
             images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE,
             text=fitz.PDF_REDACT_TEXT_REMOVE,
         )
-        art, dots = read_artwork(page, blank)
+        art, dots = read_artwork(page, blank, [(f.x0, f.x1, f.baseline, f.size) for f in frs])
         art = _take_underlines(frs, art)
         for icon in icons:
             png = page.get_pixmap(clip=icon, dpi=200).tobytes("png")
             art.append(Art(icon.x0, icon.y0, icon.width, icon.height, len(art) + 1, png=png))
         groups.append(_read_page(page, frs, art, dots, left, max(right, min(width - left, width - 18)), top))
+        for flow in iter_flows(groups[-1].blocks):
+            for p in flow.paragraphs:
+                p.page = number
     return FlowDocument(
         groups=groups if copies else _join_pages(groups),
         left=min([left] + [_leftmost(g) for g in groups]),
@@ -392,7 +397,7 @@ def _columns_top(left: list[_Fragment], right: list[_Fragment], text_above: floa
     side, start = (left, first_right) if first_left < first_right else (right, first_left)
     y = text_above
     for f in sorted(side, key=lambda f: f.y0):
-        if f.y1 > start or f.y0 - y > 0.45 * f.size:
+        if f.y1 > start or f.y0 - y > 0.8 * f.size:
             return f.y0 if f.y1 <= start else min(f.y0, start)
         y = f.y1
     return start
@@ -404,6 +409,8 @@ def _are_columns(left: list[_Fragment], right: list[_Fragment], banded: bool) ->
         return True
     if len(left) < 3 or len(right) < 3:
         return False
+    if _have_headings(left, right):
+        return True
     baselines = [f.baseline for f in left]
     aligned = sum(any(abs(f.baseline - b) < 0.5 * f.size for b in baselines) for f in right) / len(right)
     right_width = statistics.mean(f.x1 - f.x0 for f in right)
@@ -416,6 +423,9 @@ def _are_columns(left: list[_Fragment], right: list[_Fragment], banded: bool) ->
             return False  # labels and values
     if statistics.median(len(f.text) for f in left) <= 2:
         return False  # bullets
+    rows = sorted({round(f.baseline) for f in right})
+    if not banded and len(rows) <= 4 and max(b - a for a, b in zip(rows, rows[1:] + rows[-1:])) > 40:
+        return False  # a few unrelated items further down the page
     left_span = (min(f.y0 for f in left), max(f.y1 for f in left))
     right_span = (min(f.y0 for f in right), max(f.y1 for f in right))
     overlap = min(left_span[1], right_span[1]) - max(left_span[0], right_span[0])
@@ -429,7 +439,10 @@ def _rows(fragments: list[_Fragment]) -> list[_Row]:
     groups: list[list[_Fragment]] = []
     for f in sorted(fragments, key=lambda f: (f.baseline, f.x0)):
         for group in reversed(groups[-4:]):
-            tolerance = max(1.5, 0.22 * min(f.size, group[0].size))
+            size = min(f.size, group[0].size)
+            apart = all(f.x0 >= g.x1 + 20 or f.x1 <= g.x0 - 20 for g in group)
+            adjacent = any(abs(f.x0 - g.x1) < 4 for g in group)
+            tolerance = max(1.5, (0.45 if apart or adjacent else 0.22) * size)
             if abs(group[0].baseline - f.baseline) < tolerance and all(
                 f.x0 >= g.x1 - 5 or f.x1 <= g.x0 + 5 for g in group
             ):
@@ -526,7 +539,7 @@ def _row_runs(row: _Row) -> list[Run]:
     runs: list[Run] = []
     for i, fragment in enumerate(row.fragments):
         if i:
-            runs.append(Run("\t", runs[-1].style))
+            runs.append(Run("\t", replace(runs[-1].style, underline=False, link="")))
         previous = None
         for span in fragment.spans:
             text = span.text
@@ -551,7 +564,7 @@ def _continues(draft: _Draft, row: _Row, runs: list[Run], right: float) -> bool:
         return False
     text = "".join(r.text for r in runs).strip()
     above = "".join(r.text for r in draft.runs).strip()
-    if _NEW_ITEM.match(text):
+    if _NEW_ITEM.match(text) or ("•" in text and "•" in above and not draft.bullet):
         return False
     # Lower case after a line that does not end a sentence, or a line that cannot
     # end there, continue the text however short the line is.
@@ -683,6 +696,19 @@ def _measure(blocks: list, y: float, pitches: dict[float, float]) -> float:
 
 # ── Pages ──────────────────────────────────────────────────────────────────
 
+def _have_headings(left: list[_Fragment], right: list[_Fragment]) -> bool:
+    """True when both sides start with a heading on the same line."""
+    a, b = (min(side, key=lambda f: f.baseline) for side in (left, right))
+    style = a.spans[0].style
+    return (
+        abs(a.baseline - b.baseline) < 2 and style == b.spans[0].style
+        and max(len(a.text.split()), len(b.text.split())) <= 3
+        and not any(f.spans[0].style == style for side in (left, right) for f in side if f not in (a, b)
+                    and f.baseline - a.baseline < 4 * a.size)
+        and not _YEAR_TEXT.search(a.text + b.text)
+    )
+
+
 def _wide_rules(art: list[Art], left: float, right: float) -> list[float]:
     """Vertical positions of thin lines across the whole text area."""
     ys = sorted(
@@ -714,6 +740,12 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
     blocks = build(_split_bands(fragments, _wide_rules(art, left, text_right), left, right))
     _measure(blocks, top, _line_pitches(list(iter_flows(blocks))))
 
+    _limit_by_dividers(blocks, art)
+    blocks = _split_rows(blocks, top)
+
+    text_end = max(f.y1 for f in fragments)
+    art = _place_separators(blocks, art, left, right)
+
     used_dots = {id(dots[i]) for i in used}
     paragraphs = [(flow, p) for flow in iter_flows(blocks) for p in flow.paragraphs]
     pinned, repeated = [], []
@@ -723,10 +755,14 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
             continue
         if item.height > 0.9 * height:
             repeated.append(item)
-        elif item.height > 0.16 * height or item.width > 0.95 * width:
+        elif item.height > 0.16 * height or item.width > 0.95 * width or _is_foot_band(
+            item, width, height, text_end,
+        ):
             pinned.append(item)
         elif not _attach(item, paragraphs):
             pinned.append(item)
+    _detach_rules(blocks)
+    _set_gaps(blocks, top)
     group = PageGroup(width, height, blocks, pinned, repeated)
     group.fixed = _take_footer(group)
     group.header_bottom = max(
@@ -735,27 +771,204 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
     return group
 
 
+def _place_separators(blocks: list, art: list[Art], left: float, right: float) -> list[Art]:
+    """Put wide rules between two blocks into the text flow; return the other artwork."""
+    style = next(p.style for flow in iter_flows(blocks) for p in flow.paragraphs)
+    remaining = []
+    for item in art:
+        if item.height >= 5 or item.width < 0.6 * (right - left):
+            remaining.append(item)
+            continue
+        ends = [max(p.bottom for f in iter_flows([b]) for p in f.paragraphs) for b in blocks]
+        starts = [min(p.top for f in iter_flows([b]) for p in f.paragraphs) for b in blocks]
+        at = next((
+            i for i in range(1, len(blocks))
+            if ends[i - 1] - 2 <= item.y <= starts[i] + 2
+            and (isinstance(blocks[i - 1], Columns) or isinstance(blocks[i], Columns))
+        ), None)
+        if at is None:
+            remaining.append(item)
+            continue
+        y = max(ends[at - 1], item.y - 0.5)
+        blocks.insert(at, Flow([Paragraph(
+            [Run("", style)], left, right, top=y, bottom=y + 1, line_height=1, art=[item],
+        )], left, right))
+    return remaining
+
+
+def _detach_rules(blocks: list) -> None:
+    """Give a rule under a longer paragraph a paragraph of its own.
+
+    It then stays below the text when the text gets more lines.
+    """
+    for flow in iter_flows(blocks):
+        result: list[Paragraph] = []
+        for p in flow.paragraphs:
+            result.append(p)
+            rules = [a for a in p.art if a.height < 5 and a.width > 40 and a.y > p.bottom - 0.3 * p.line_height]
+            if len(p.text.split()) <= 8 or not rules:
+                continue
+            p.art = [a for a in p.art if not any(a is r for r in rules)]
+            y = max(p.bottom, min(a.y for a in rules) - 0.5)
+            result.append(Paragraph(
+                [Run("", p.style)], p.text_x, p.wrap_x, top=y, bottom=y + 1, line_height=1, art=rules, page=p.page,
+            ))
+        flow.paragraphs[:] = result
+
+
+def _set_gaps(blocks: list, y: float) -> float:
+    """Recompute the gaps from the line boxes."""
+    for block in blocks:
+        if isinstance(block, Columns):
+            y = max(_set_gaps(c.blocks, y) for c in block.columns)
+            continue
+        for p in block.paragraphs:
+            p.gap = max(0.0, p.top - y)
+            y = max(p.bottom, y)
+    return y
+
+
+def _is_foot_band(art: Art, width: float, height: float, text_end: float) -> bool:
+    """A filled band with the last text of the page on it."""
+    return (
+        art.y > 0.75 * height and art.width > 0.5 * width and art.height > 12
+        and art.y + art.height > text_end - 6
+    )
+
+
 def _take_footer(group: PageGroup) -> list[Flow]:
     """Remove and return text that stands on a band at the foot of the page."""
-    bands = [
-        a for a in group.pinned
-        if a.y > 0.75 * group.height and a.width > 0.5 * group.width and a.height > 12
-    ]
-    if not bands or len(group.blocks) < 2:
-        return []
-    flows = list(iter_flows(group.blocks[-1:]))
-    if not all(
-        any(band.y - 2 <= p.top + 0.3 * p.line_height and p.bottom <= band.y + band.height + 6 for band in bands)
-        for flow in flows for p in flow.paragraphs
+    text_end = max(p.bottom for flow in iter_flows(group.blocks) for p in flow.paragraphs)
+    bands = [a for a in group.pinned if _is_foot_band(a, group.width, group.height, text_end)]
+    fixed = []
+    for flow in iter_flows(group.blocks):
+        start = len(flow.paragraphs)
+        while start and any(
+            band.y - 2 <= p.top + 0.3 * p.line_height and p.bottom <= band.y + band.height + 6
+            for p in [flow.paragraphs[start - 1]] for band in bands
+        ):
+            start -= 1
+        if start < len(flow.paragraphs):
+            for p in flow.paragraphs[start:]:
+                group.pinned += p.art
+                p.art = []
+            fixed.append(replace(flow, paragraphs=flow.paragraphs[start:]))
+            del flow.paragraphs[start:]
+    group.blocks = _without_empty(group.blocks)
+    return fixed
+
+
+def _without_empty(blocks: list) -> list:
+    return [b for b in blocks if any(flow.paragraphs for flow in iter_flows([b]))]
+
+
+def _limit_by_dividers(blocks: list, art: list[Art]) -> None:
+    """Text must not run into the vertical line between two columns."""
+    dividers = [a for a in art if a.width < 4 and a.height > 60]
+    for block in blocks:
+        if not isinstance(block, Columns):
+            continue
+        for column, following in zip(block.columns, block.columns[1:]):
+            lines = [a.x for a in dividers if column.x0 + 40 < a.x <= following.x0 + 2]
+            for flow in iter_flows(column.blocks):
+                if lines and min(lines) - 4 > flow.x0:
+                    flow.x1 = min(flow.x1, min(lines) - 4)
+        for column in block.columns:
+            _limit_by_dividers(column.blocks, art)
+
+
+def _split_rows(blocks: list, y: float) -> list:
+    """Split columns whose left side only labels the right side into rows.
+
+    Headings or dates beside the text then stay level with it when it grows.
+    """
+    result: list = []
+    for block in blocks:
+        rows = _label_rows(block) if isinstance(block, Columns) else None
+        if rows is None:
+            if isinstance(block, Columns):
+                for column in block.columns:
+                    column.blocks = _split_rows(column.blocks, y)
+            result.append(block)
+        else:
+            for left, right in rows:
+                for p in (left[:1] + right[:1]):
+                    p.gap = max(0.0, p.top - y)
+                y = max(p.bottom for p in left + right)
+                a, b = block.columns
+                result.append(Columns([
+                    Column(a.x0, a.x1, [Flow(left, a.x0, a.blocks[0].x1)] if left else []),
+                    Column(b.x0, b.x1, [Flow(right, b.x0, b.blocks[0].x1)] if right else []),
+                ]))
+        y = max([p.bottom for flow in iter_flows([block]) for p in flow.paragraphs], default=y)
+    return result
+
+
+def _label_rows(block: Columns) -> list[tuple[list[Paragraph], list[Paragraph]]] | None:
+    if len(block.columns) != 2 or any(
+        len(c.blocks) != 1 or not isinstance(c.blocks[0], Flow) for c in block.columns
     ):
-        return []
-    group.blocks.pop()
-    return flows
+        return None
+    left, right = (c.blocks[0].paragraphs for c in block.columns)
+    if sum(len(p.text) for p in left) > 0.35 * sum(len(p.text) for p in right):
+        return None
+    if statistics.median(len(p.text.split()) for p in left) > 6 or any(
+        len(p.text.split()) > 8 or _NEW_ITEM.match(p.text) and "@" in p.text or _PHONE.search(p.text) for p in left
+    ):
+        return None
+    labels = [[left[0]]]
+    for above, p in zip(left, left[1:]):
+        if p.gap > 0.8 * p.line_height:
+            labels.append([p])
+        else:
+            labels[-1].append(p)
+    if len(labels) < 2:
+        return None
+    # Each label starts level with a paragraph of the text.
+    starts = []
+    for label in labels:
+        reach = 1.2 * max(label[0].line_height, right[0].line_height)
+        level = [
+            i for i, p in enumerate(right) if abs(p.top - label[0].top) < reach
+            and (i == 0 or right[i - 1].bottom < label[0].bottom)
+        ]
+        # The text of a label begins after a gap.
+        starts.append(max(level, key=lambda i: (round(right[i].gap), -abs(right[i].top - label[0].top))) if level else None)
+    beside = [s for label, s in zip(labels, starts) if label[-1].bottom > right[0].top]
+    if sum(s is not None for s in beside) < max(2, 0.8 * len(beside)):
+        return None
+    rows: list[tuple[list[Paragraph], list[Paragraph]]] = []
+    previous = -1                      # start of the current row's text
+    for label, start in zip(labels, starts):
+        if start is None or start <= previous:
+            if rows:
+                rows[-1][0].extend(label)
+            else:
+                rows.append((list(label), []))
+            continue
+        before = right[max(previous, 0):start]
+        if rows:
+            rows[-1][1].extend(before)
+        elif before:
+            rows.append(([], before))
+        rows.append((list(label), []))
+        previous = start
+    rows[-1][1].extend(right[max(previous, 0):])
+    return rows if len(rows) > 1 else None
 
 
 def _attach(art: Art, paragraphs: list[tuple[Flow, Paragraph]]) -> bool:
     """Attach *art* to the paragraph it decorates, so both move together."""
     center, middle = art.x + art.width / 2, art.y + art.height / 2
+    if 2 < art.height <= 24 and art.width <= 24:
+        # An icon or dot belongs to the line it stands in front of.
+        lines = [
+            p for _, p in paragraphs
+            if 0 <= p.text_x - (art.x + art.width) <= 48 and p.top - 5 <= middle <= p.top + p.line_height + 5
+        ]
+        if lines:
+            min(lines, key=lambda p: abs(middle - p.top - p.line_height / 2)).art.append(art)
+            return True
     beside = [p for flow, p in paragraphs if flow.x0 - 30 <= center <= flow.x1 + 30]
     if not beside:
         return False

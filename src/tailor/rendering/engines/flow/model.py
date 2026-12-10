@@ -59,6 +59,8 @@ class Paragraph:
     bullet_x: float = 0.0
     bullet_style: Style | None = None
     tabs: list[TabStop] = field(default_factory=list)
+    keep_next: bool = False       # stay on the page of the next paragraph
+    page: int = 0                 # source page
     art: list[Art] = field(default_factory=list)   # moves with the paragraph
 
     @property

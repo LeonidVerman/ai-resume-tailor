@@ -1,6 +1,7 @@
 """Filled shapes, rules, pictures and icons of a PDF page."""
 from __future__ import annotations
 
+from tailor.rendering.engines.flow.baked_art import lift_details
 from tailor.rendering.engines.flow.model import Art
 
 _MIN_SIDE = 0.3
@@ -18,8 +19,10 @@ def _hex(color, opacity: float | None = None) -> str:
     )
 
 
-def read_artwork(page, text_free_page) -> tuple[list[Art], list[Art]]:
+def read_artwork(page, text_free_page, lines: list[tuple[float, float, float, float]]) -> tuple[list[Art], list[Art]]:
     """Return (artwork in paint order, bullet dots).
+
+    *lines* are the text lines as (x0, x1, baseline, font size).
 
     Curved shapes and pictures are rendered from *text_free_page*, a copy of the
     page without text, so masks and transparency come out right.
@@ -30,7 +33,14 @@ def read_artwork(page, text_free_page) -> tuple[list[Art], list[Art]]:
 
     page_area = page.rect.width * page.rect.height
     background = [p for p in pictures if p.width * p.height > 0.25 * page_area]
-    ordered = background + fills + [p for p in pictures if p not in background]
+    details: list[Art] = []
+    for picture in background:
+        if picture.width * picture.height > 0.5 * page_area:
+            rect = (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height)
+            picture.png, baked_dots, baked = lift_details(text_free_page, rect, lines)
+            dots += baked_dots
+            details += baked
+    ordered = background + fills + details + [p for p in pictures if p not in background]
     for order, art in enumerate(ordered, start=1):
         art.order = order
     return ordered, dots

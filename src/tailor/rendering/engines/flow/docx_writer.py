@@ -180,6 +180,10 @@ class _Writer:
         properties.append(_element("w:ind", **indent))
         properties.append(_element("w:jc", val=p.align))
 
+        if p.keep_next and paragraph._p.getparent().tag != qn("w:tc"):
+            # In a table, Word would apply this to the whole row.
+            properties.insert(0, _element("w:keepNext"))
+
         for art in p.art:
             self._anchor(paragraph, art, art.x - left, art.y - p.top, "paragraph", _ATTACHED_Z)
         if p.bullet:

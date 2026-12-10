@@ -73,7 +73,7 @@ def _place(document: FlowDocument, lines: dict[str, list[ContentLine]], sections
         elif found:
             _replace_body(found, texts, kind)
         elif kind == "summary" and (prose := _unlabelled_summary(document, sections)):
-            _set_text(prose, " ".join(texts))
+            _replace_unlabelled_summary(document, prose, " ".join(texts))
         else:
             _add_section(document, sections, kind, texts)
 
@@ -196,6 +196,8 @@ def _find_sections(document: FlowDocument, identity: list[str]) -> list[_Section
             if s.kind == "skills" and "qualification" in s.heading.text.lower():
                 s.kind = "other"
     _adopt_bodies_beside_headings(document, sections)
+    for section in sections:
+        section.heading.keep_next = any(p is section.heading for p in section.flow.paragraphs)
     return sections
 
 
@@ -253,8 +255,11 @@ def _copy(p: Paragraph, text: str, gap: float | None = None) -> Paragraph:
 def _widen(paragraphs: list[Paragraph], flow: Flow) -> None:
     """Let new text use the column, not just the width of the short lines it replaces."""
     edge = max([p.wrap_x for p in flow.paragraphs] + [flow.x0 + 0.8 * (flow.x1 - flow.x0)])
+    edge = max(min(edge, flow.x1), flow.x0 + 40)
     for p in paragraphs:
-        p.wrap_x = max(p.wrap_x, edge)
+        p.wrap_x = edge
+        if p.align == "left" and not p.bullet and p.text_x - flow.x0 > 0.35 * (edge - flow.x0):
+            p.text_x = flow.x0      # replaced a short line that stood further right
 
 
 def _index(flow: Flow, p: Paragraph) -> int:
@@ -264,7 +269,7 @@ def _index(flow: Flow, p: Paragraph) -> int:
 def _swap(flow: Flow, old: list[Paragraph], new: list[Paragraph], at: int) -> None:
     """Replace *old* by *new*, inserted at position *at* of the flow."""
     gone = {id(p) for p in old}
-    kept_art = [a for p in old for a in p.art if a.width > 0.6 * (flow.x1 - flow.x0)]
+    kept_art = [a for p in old for a in p.art if a.height < 5 and a.width > 0.6 * (flow.x1 - flow.x0)]
     before = [p for p in flow.paragraphs[:at] if id(p) not in gone]
     after = [p for p in flow.paragraphs[at:] if id(p) not in gone]
     flow.paragraphs[:] = before + new + after
@@ -281,7 +286,7 @@ def _swap(flow: Flow, old: list[Paragraph], new: list[Paragraph], at: int) -> No
 
 def _replace_body(sections: list[_Section], texts: list[str], kind: str) -> None:
     section = max(sections, key=lambda s: sum(len(p.text) for p in s.body))
-    body = [p for p in section.body if not (kind == "summary" and _CONTACT.search(p.text))]
+    body = [p for p in section.body if p.text and not (kind == "summary" and _CONTACT.search(p.text))]
     if not body:
         _insert_after(section.flow, section.heading, texts)
         return
@@ -314,9 +319,13 @@ def _typical(body: list[Paragraph]) -> Paragraph:
     return next(p for p in body if (p.style, bool(p.bullet), round(p.text_x)) == best)
 
 
-def _insert_after(flow: Flow, heading: Paragraph, texts: list[str]) -> None:
+def _insert_after(
+    flow: Flow, heading: Paragraph, texts: list[str], ordinary: list[Paragraph] | None = None,
+) -> None:
     neighbours = [p for p in flow.paragraphs if p is not heading and len(p.text.split()) >= 4]
-    if neighbours:
+    if not neighbours and ordinary:
+        template = replace(_typical(ordinary), align="left", text_x=heading.text_x)
+    elif neighbours:
         template = _typical([p for p in neighbours if not p.bullet] or neighbours)
     else:
         template = replace(heading, runs=[Run("", replace(heading.style, bold=False))])
@@ -332,12 +341,33 @@ def _unlabelled_summary(document: FlowDocument, sections: list[_Section]) -> Par
         id(p) for s in sections for p in [s.heading, *s.body]
         if s.kind != "other" or _letters(s.heading.text) in _known_titles()
     }
+    before: list[Paragraph] = []
+    experience = {id(s.heading) for s in sections if s.kind == "experience"}
+    for p in (p for f in document.flows() for p in f.paragraphs):
+        if id(p) in experience:
+            break
+        before.append(p)
     candidates = [
-        p for f in document.flows() for p in f.paragraphs
+        p for p in before
         if id(p) not in known and not p.bullet and sum(len(w) > 1 for w in p.text.split()) >= 10
-        and not _CONTACT.search(p.text) and p.top < 0.5 * document.groups[0].height
+        and not _CONTACT.search(p.text) and p.page == 0 and p.top < 0.5 * document.groups[0].height
     ]
     return min(candidates, key=lambda p: p.top) if candidates else None
+
+
+def _replace_unlabelled_summary(document: FlowDocument, prose: Paragraph, text: str) -> None:
+    flow = next(f for f in document.flows() if any(p is prose for p in f.paragraphs))
+    # Lists of key words in several lines are replaced as a whole.
+    at = _index(flow, prose) + 1
+    while at < len(flow.paragraphs):
+        p = flow.paragraphs[at]
+        if (
+            p.style != prose.style or p.align != prose.align or len(p.text.split()) < 4
+            or p.gap > 0.5 * p.line_height or _letters(p.text) in _known_titles()
+        ):
+            break
+        del flow.paragraphs[at]
+    _set_text(prose, text)
 
 
 def _add_section(document: FlowDocument, sections: list[_Section], kind: str, texts: list[str]) -> None:
@@ -350,6 +380,13 @@ def _add_section(document: FlowDocument, sections: list[_Section], kind: str, te
         flow = max(document.flows(), key=lambda f: sum(len(p.text) for p in f.paragraphs))
         model = flow.paragraphs[0]
     title = "Summary" if kind == "summary" else "Skills"
+    width = document.right - document.left
+    if kind == "skills" and flow.x1 - flow.x0 < 0.5 * width and anchors:
+        # Too narrow for lists of skills: use the full width below the columns.
+        left = min(f.x0 for f in document.flows())
+        flow = Flow([], left, document.right)
+        document.groups[-1].blocks.append(flow)
+        model = replace(model, text_x=left, wrap_x=document.right)
     heading = _copy(model, title.upper() if model.text.isupper() else title)
     heading.gap = max(model.gap, 0.8 * model.line_height)
     heading.art = [replace(a) for a in model.art if a.height < 3 or a.fill]
@@ -365,7 +402,10 @@ def _add_section(document: FlowDocument, sections: list[_Section], kind: str, te
     if at == 0:
         heading.gap, model.gap = model.gap, heading.gap
     flow.paragraphs.insert(at, heading)
-    _insert_after(flow, heading, texts if kind == "skills" else [" ".join(texts)])
+    ordinary = [
+        p for f in document.flows() for p in f.paragraphs if not p.bullet and len(p.text.split()) >= 8
+    ]
+    _insert_after(flow, heading, texts if kind == "skills" else [" ".join(texts)], ordinary)
 
 
 # ── Experience ─────────────────────────────────────────────────────────────
@@ -394,6 +434,9 @@ def _jobs(lines: list[ContentLine]) -> list[_Job]:
 def _words(text: str) -> set[str]:
     words = (re.sub(r"[^a-z0-9+#]", "", w) for w in re.split(r"[\s|,;:/()‐-―●•-]+", text.lower()))
     return {w for w in words if len(w) > 2 or w.isdigit()}
+
+
+_NOTHING = Paragraph([Run("", Style("Arial", 10, False, False, "000000"))], 0, 0, 0, 0, 12)
 
 
 def _identity_score(p: Paragraph, job: _Job) -> float:
@@ -438,6 +481,44 @@ def _locate_jobs(body: list[Paragraph], jobs: list[_Job]) -> list[tuple[int, int
         if value > best_value:
             best, best_value = spans, value
     return best
+
+
+_MONTH = re.compile(r"^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|present|current|ongoing|now)")
+
+
+def _assign_jobs(bodies: list[list[Paragraph]], jobs: list[_Job]) -> dict[int, tuple[int, tuple[int, int]]]:
+    """Find the best place for each job: job -> (body, span of its heading).
+
+    A title or company counts more than a date, because dates can stand in a
+    column of their own.
+    """
+    located: dict[int, tuple[int, tuple[int, int]]] = {}
+    while len(located) < len(jobs):
+        open_jobs = [i for i in range(len(jobs)) if i not in located]
+        candidates = []
+        for number, body in enumerate(bodies):
+            taken = {k for place, (a, b) in located.values() if place == number for k in range(a, b)}
+            free = [p if k not in taken else _NOTHING for k, p in enumerate(body)]
+            for i, span in zip(open_jobs, _locate_jobs(free, [jobs[i] for i in open_jobs]) if free else []):
+                if span:
+                    theirs = _words(" ".join(jobs[i].identity))
+                    words = set().union(*(_words(p.text) for p in body[span[0]:span[1]])) & theirs
+                    names = {w for w in words if not w.isdigit() and not _MONTH.match(w)}
+                    candidates.append((bool(names), len(names), len(words), -number, i, span))
+        if not candidates:
+            break
+        added = False
+        for named, _, _, number, i, span in sorted(candidates, key=lambda c: c[:5], reverse=True):
+            place = (-number, span)
+            free = not any(
+                other == place[0] and a < span[1] and span[0] < b for other, (a, b) in located.values()
+            )
+            if i not in located and free and (named or len(bodies) == 1 or not any(c[0] for c in candidates if c[4] == i)):
+                located[i] = place
+                added = True
+        if not added:
+            break
+    return located
 
 
 def _align(score: list[list[float]], weight: list[int]) -> tuple[float, list[list[int]]]:
@@ -486,17 +567,13 @@ def _place_experience(
     section = max(found, key=lambda s: sum(len(p.text) for p in s.body))
     # Jobs usually follow the heading, but can also stand in columns of their own.
     owned = {id(p) for s in sections for p in [s.heading, *s.body]}
+    flows = list(document.flows())
+    heading_at = next(i for i, f in enumerate(flows) if any(p is section.heading for p in f.paragraphs))
     places = [(section.flow, section.body)] + [
-        (flow, free) for flow in document.flows()
-        if (free := [p for p in flow.paragraphs if id(p) not in owned]) and free[0].top > section.heading.top
+        (flow, free) for flow in flows[heading_at:]
+        if (free := [p for p in flow.paragraphs if id(p) not in owned])
     ]
-    located: dict[int, tuple[int, tuple[int, int]]] = {}       # job -> (place, span)
-    for number, (_, body) in enumerate(places):
-        open_jobs = [i for i in range(len(jobs)) if i not in located]
-        if body and open_jobs:
-            for i, span in zip(open_jobs, _locate_jobs(body, [jobs[i] for i in open_jobs])):
-                if span:
-                    located[i] = (number, span)
+    located = _assign_jobs([body for _, body in places], jobs)
     if not located:
         if section.body:
             _replace_unlocated(section, lines)
@@ -504,34 +581,59 @@ def _place_experience(
             _insert_after(section.flow, section.heading, [line.text for line in lines])
         return
 
-    # Lines of jobs that could not be found follow the job before them.
+    # Jobs that could not be found follow the job before them, under their own title.
     content = {i: list(jobs[i].lines) for i in located}
     for i, job in enumerate(jobs):
-        if i not in content:
+        if i not in content and job.lines:
             before = [k for k in located if k < i]
-            content[max(before) if before else min(located)] += job.lines
+            content[max(before) if before else min(located)] += _titled(job)
 
+    ordinary = [
+        p for f in document.flows() for p in f.paragraphs
+        if p.align in ("left", "both") and len(p.text.split()) >= 8 and not p.style.bold
+    ]
     fallback: Paragraph | None = None
+    if ordinary:
+        usual = _typical(ordinary)
+        fallback = replace(usual, align="left", line_height=min(usual.line_height, 1.35 * usual.style.size))
     for number, (flow, body) in enumerate(places):
         order = sorted((i for i in located if located[i][0] == number), key=lambda i: located[i][1])
         if not order:
             continue
         spans = [located[i][1] for i in order]
         bullet = _bullet_template(body, spans, fallback)
-        fallback = fallback or bullet
+        for start, stop in spans:
+            for p in body[start:stop]:
+                p.keep_next = True
         for i, (start, stop), end in zip(order, spans, [s[0] for s in spans[1:]] + [len(body)]):
             _replace_role_body(flow, body[start:stop], body[stop:end], content[i], bullet)
 
 
+def _titled(job: _Job) -> list[ContentLine]:
+    return [ContentLine("identity", " | ".join(job.identity)), *job.lines] if job.identity else job.lines
+
+
+def _bold(p: Paragraph) -> Paragraph:
+    return replace(
+        p, bullet="", text_x=p.bullet_x if p.bullet else p.text_x, keep_next=True,
+        runs=[Run(r.text, replace(r.style, bold=True, italic=False)) for r in p.runs],
+    )
+
+
 def _replace_unlocated(section: _Section, lines: list[ContentLine]) -> None:
     """No job was recognised: keep short lines, replace the text between them."""
-    prose = [p for p in section.body if p.bullet or len(p.text.split()) >= _INTRO_MIN_WORDS]
-    texts = [line.text for line in lines if line.kind != "identity"]
+    lines = [line for job in _jobs(lines) for line in _titled(job)]
+    prose = [p for p in section.body if p.text and (p.bullet or len(p.text.split()) >= _INTRO_MIN_WORDS)]
     if not prose:
-        _insert_after(section.flow, section.body[-1], texts)
+        _insert_after(section.flow, section.body[-1], [line.text for line in lines])
         return
     template = _typical(prose)
-    new = [_copy(template, t) for t in texts]
+    gap = min(template.gap, 0.35 * template.line_height)
+    new = [
+        _bold(_copy(template, line.text, max(gap, 0.5 * template.line_height)))
+        if line.kind == "identity" else _copy(template, line.text, gap) for line in lines
+    ]
+    new[0].gap = prose[0].gap
     _widen(new, section.flow)
     _swap(section.flow, prose, new, _index(section.flow, prose[0]))
 
@@ -575,7 +677,7 @@ def _replace_role_body(
     flow: Flow, heading: list[Paragraph], old: list[Paragraph],
     lines: list[ContentLine], bullet: Paragraph,
 ) -> None:
-    old = [p for p in old if any(q is p for q in flow.paragraphs)]
+    old = [p for p in old if p.text and any(q is p for q in flow.paragraphs)]
     intros = [p for i, p in enumerate(old) if _is_intro(p, i, old) and not _TECH_LINE.match(p.text)]
     tech = [p for p in old if _TECH_LINE.match(p.text)]
     notes = [p for p in old if _is_note(p)]
@@ -591,14 +693,19 @@ def _replace_role_body(
 
     new_intro = [line.text for line in lines if line.kind == "intro"]
     new_tech = [line.text for line in lines if line.kind == "labelled"]
-    new_items = [line.text for line in lines if line.kind in ("bullet", "text")]
+    new_items = [line for line in lines if line.kind in ("bullet", "text", "identity")]
     numbered = _NUMBERED.match(bullets[0].text) if bullets else None
     if numbered:
-        new_items = [f"{i}{numbered[1]} {text}" for i, text in enumerate(new_items, start=1)]
+        new_items = [
+            replace(line, text=f"{i}{numbered[1]} {line.text}") for i, line in enumerate(new_items, start=1)
+        ]
     prose = next(iter(intros), None) or (bullets[0] if bullets and not bullets[0].bullet else _unbulleted(item))
     new: list[Paragraph] = []
     new += [_copy(prose, t) for t in new_intro] if new_intro else intros
-    new += [_copy(item, t, gap) for t in new_items]
+    new += [
+        _bold(_copy(item, line.text, max(gap, 0.6 * item.line_height)))
+        if line.kind == "identity" else _copy(item, line.text, gap) for line in new_items
+    ]
     if new_tech:
         new += [_copy(tech[min(i, len(tech) - 1)] if tech else item, t, gap if not tech else None)
                 for i, t in enumerate(new_tech)]
