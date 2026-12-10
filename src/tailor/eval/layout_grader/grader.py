@@ -496,6 +496,7 @@ def grade_sample(
     pdf_method: str | None = None,
     origin: str = "docx",
     reference_docx_path: str | None = None,
+    use_ir: bool = True,
 ) -> SampleGrade:
     """Grade one sample across all three evaluation dimensions.
 
@@ -517,6 +518,9 @@ def grade_sample(
     reference_docx_path:  DOCX version of the template, used by the line-level
                           injection check.  Defaults to template_docx_path for
                           origin='docx'; origin='pdf' needs it to run the check.
+    use_ir:               False leaves out every check that reads the output
+                          through the legacy parser (ir_path), so that engines
+                          are compared only by their final documents.
     """
     from .ir_validator import validate_ir, ir_score
     from .docx_comparator import compare_docx_structure
@@ -534,7 +538,8 @@ def grade_sample(
     # ── Load rendered IR ──────────────────────────────────────────────────────
     ir: dict = {}
     try:
-        ir = json.loads(Path(ir_path).read_text(encoding="utf-8"))
+        if use_ir:
+            ir = json.loads(Path(ir_path).read_text(encoding="utf-8"))
     except Exception as exc:
         hard_fail = True
         hard_fail_reasons.append("IR_LOAD_FAILED")

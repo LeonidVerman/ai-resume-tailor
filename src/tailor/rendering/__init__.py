@@ -10,6 +10,8 @@ whatever the LLM returned into ``TailoredContent`` first
 (see ``tailor.content_translator``).
 """
 from tailor.rendering.interface import (
+    ContentBlock,
+    ContentLine,
     ContentRole,
     ContentSection,
     ParsedDocument,
@@ -22,6 +24,8 @@ from tailor.rendering.pdf import docx_to_pdf_bytes
 from tailor.rendering.registry import DEFAULT_ENGINE, get_engine
 
 __all__ = [
+    "ContentBlock",
+    "ContentLine",
     "ContentRole",
     "ContentSection",
     "DEFAULT_ENGINE",

@@ -324,6 +324,11 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Grade the output of this rendering engine (default: {DEFAULT_ENGINE})"
     )
     parser.add_argument(
+        "--neutral", action="store_true",
+        help="Leave out checks that read the output through the legacy parser. "
+             "Always on for other engines; use it to compare the legacy engine with them"
+    )
+    parser.add_argument(
         "--docx-only", action="store_true",
         help="Grade only DOCX-origin samples"
     )
@@ -335,14 +340,19 @@ def main(argv: list[str] | None = None) -> int:
     _use_engine(args.engine)
 
     pdf_method = args.pdf_method or _detect_pdf_method()
-    run_docx = not args.pdf_only
-    run_pdf = not args.docx_only
+    from tailor.rendering import get_engine
+    supported = get_engine(args.engine).source_kinds
+    run_docx = not args.pdf_only and "docx" in supported
+    run_pdf = not args.docx_only and "pdf" in supported
+    use_ir = not args.neutral and args.engine == DEFAULT_ENGINE
 
     print("=" * 60)
     print("  grade_layout.py — deterministic layout grading")
     print("=" * 60)
     print(f"  Engine:     {args.engine}")
     print(f"  PDF method: {pdf_method}")
+    if not use_ir:
+        print("  Scoring:    neutral (final documents only)")
     if args.docx_only:
         print("  Pipeline:   DOCX-origin only")
     elif args.pdf_only:
@@ -426,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                         gen_json_path=str(triple.gen_path),
                         pdf_method=pdf_method,
                         origin="docx",
+                        use_ir=use_ir,
                     )
                 except Exception as exc:
                     print(f"  ERROR: {exc}")
@@ -473,6 +484,7 @@ def main(argv: list[str] | None = None) -> int:
                         gen_json_path=str(triple.gen_path),
                         pdf_method=pdf_method,
                         origin="pdf",
+                        use_ir=use_ir,
                         reference_docx_path=str(_RES_DOCX_DIR / (stem + ".docx")),
                     )
                 except Exception as exc:

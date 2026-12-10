@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 class LegacyEngine:
     name = "legacy"
+    source_kinds = ("docx", "pdf")
 
     def parse(self, source: bytes, source_kind: SourceKind) -> ParsedDocument:
         model = None

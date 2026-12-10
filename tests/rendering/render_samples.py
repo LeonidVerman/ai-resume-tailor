@@ -607,6 +607,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nDISCOVERY ERROR: {e}")
         return 1
 
+    supported = get_engine(args.engine).source_kinds
+    pairs = [p for p in pairs if p.source_kind in supported]
     if args.docx_only:
         pairs = [p for p in pairs if p.source_kind == "docx"]
     elif args.pdf_only:
