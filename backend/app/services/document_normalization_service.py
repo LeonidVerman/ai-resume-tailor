@@ -110,8 +110,7 @@ def _parse_pdf_to_ir(pdf_data: bytes) -> dict:
     RuntimeError
         If the PDF is scanned, corrupt, or PyMuPDF is not installed.
     """
-    from tailor.compiler.pdf_parser import parse_pdf
+    from backend.app.services.rendering_service import RenderingService
 
-    doc = parse_pdf(pdf_data)
-    return doc.to_dict()
+    return RenderingService().parse_pdf_template(pdf_data)
 
