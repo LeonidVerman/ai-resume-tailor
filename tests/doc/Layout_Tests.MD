@@ -279,7 +279,7 @@ For each matched pair:
 3. Serializes the updated intermediate representation (IR) to JSON
 4. Converts the output DOCX to PDF via LibreOffice subprocess
 
-PDF source templates are currently skipped (require LibreOffice PDF→DOCX conversion at runtime).
+PDF source templates are rendered through `compile_resume_from_pdf`.
 This test is deterministic — no LLM is called.
 
 Pairs are matched by numeric filename prefix: `{N}-*.docx` classification file must have a
@@ -418,6 +418,27 @@ tmp/artefacts/layout_grading/
   summary.txt       sorted sample list (worst first), regression table if
                     --baseline used, failure class frequency table
 ```
+
+### Content check (line by line)
+
+Next to the score, every sample gets a `content=` line from
+`content_injection.check_injected_lines()`. It reads only the final DOCX and PDF, runs for both
+DOCX- and PDF-origin samples, and does not change the composite score. Rules:
+
+| Content | Must be in the output |
+|---|---|
+| Summary, Skills | LLM text, also when the template has no such section |
+| Experience bullets, role intros, labelled lines ("Tech Stack: ...") | LLM text |
+| Section headings, job titles, companies, dates | template text (not checked yet) |
+| Education, certifications, languages, websites, contact sections, email addresses | template text, even if the LLM rewrote it |
+
+`summary.txt` lists every missing line; each grade JSON has them under `injected_lines`.
+Not checked yet: whether a line is under the right role, and whether replaced text is gone.
+
+### compare_pipelines
+
+`test_rendering` ends with `tests/rendering/compare_pipelines.py`, which compares the text of the
+DOCX-origin and PDF-origin PDFs of each sample. It catches any difference, including text order.
 
 ---
 

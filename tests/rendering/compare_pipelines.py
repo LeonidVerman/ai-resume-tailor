@@ -175,7 +175,7 @@ def _normalize(text: str) -> str:
         return m.group(0).replace(" ", "")
     text = _LETTER_SPACE_RE.sub(_collapse_spaces, text)
     # Collapse line-break hyphenation: "high- performance" -> "high-performance"
-    text = re.sub(r"(\w)-\s+(\w)", r"-", text)
+    text = re.sub(r"(\w)-\s+(\w)", r"\1-\2", text)
     # G3: collapse whitespace inserted by line-breaking inside URLs/emails.
     # "techguruplus.co m" -> "techguruplus.com", "linkedin.com/in/ name" -> "linkedin.com/in/name"
     text = re.sub(r"(\.[a-z]{2,6})\s+([a-z]{1,4})\b", r"\1\2", text)

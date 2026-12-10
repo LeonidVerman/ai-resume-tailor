@@ -45,7 +45,31 @@ if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 
 from tailor.eval.layout_grader.grader import SampleGrade, _detect_pdf_method, grade_sample
-from tailor.eval.layout_grader.report import build_aggregate, compare_baseline, write_summary_txt
+from tailor.eval.layout_grader.report import (
+    build_aggregate,
+    compare_baseline,
+    format_injected_lines,
+    injected_lines_totals,
+    write_summary_txt,
+)
+
+
+def _print_content(grade: SampleGrade) -> None:
+    if grade.injected_lines:
+        print(f"  content={format_injected_lines(grade.injected_lines)}")
+    else:
+        print("  content=NOT CHECKED")
+
+
+def _print_content_totals(grades: list[SampleGrade]) -> None:
+    t = injected_lines_totals(grades)
+    not_checked = len(grades) - t["checked"]
+    print(
+        f"         content: {t['passed']}/{t['checked']} complete | "
+        f"LLM lines missing {t['missing']}/{t['expected']} | "
+        f"template lines lost {t['template_lost']}/{t['template_expected']}"
+        + (f" | {not_checked} NOT CHECKED" if not_checked else "")
+    )
 
 
 def _ev_severity(msg: str) -> int:
@@ -412,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     flag = " [HARD FAIL]" if grade.hard_fail else ""
                     print(f"  score={grade.composite_score:.1f}  {grade.status}{flag}")
+                    _print_content(grade)
                     sorted_ev = sorted(grade.evidence, key=_ev_severity)[:4]
                     for ev in sorted_ev:
                         safe_ev = ev.encode("ascii", "replace").decode("ascii")
@@ -447,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
                         gen_json_path=str(triple.gen_path),
                         pdf_method=pdf_method,
                         origin="pdf",
+                        reference_docx_path=str(_RES_DOCX_DIR / (stem + ".docx")),
                     )
                 except Exception as exc:
                     print(f"  ERROR: {exc}")
@@ -461,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     flag = " [HARD FAIL]" if grade.hard_fail else ""
                     print(f"  score={grade.composite_score:.1f}  {grade.status}{flag}")
+                    _print_content(grade)
                     sorted_ev = sorted(grade.evidence, key=_ev_severity)[:4]
                     for ev in sorted_ev:
                         safe_ev = ev.encode("ascii", "replace").decode("ascii")
@@ -509,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
             f"median={docx_agg['median_score']:.1f}  "
             f"min={docx_agg['min_score']:.1f}"
         )
+        _print_content_totals(docx_grades)
     if run_pdf and pdf_grades:
         pdf_agg = build_aggregate(pdf_grades)
         print(
@@ -522,6 +550,7 @@ def main(argv: list[str] | None = None) -> int:
             f"median={pdf_agg['median_score']:.1f}  "
             f"min={pdf_agg['min_score']:.1f}"
         )
+        _print_content_totals(pdf_grades)
     if run_docx and run_pdf and docx_grades and pdf_grades:
         print(
             f"  [ALL]  {aggregate['pass_count']} PASS | "

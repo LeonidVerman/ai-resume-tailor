@@ -107,6 +107,9 @@ class SampleGrade:
     facts: dict
     failure_classes: list[str]
     evidence: list[str]
+    # Line-level injection result (InjectedLinesResult.to_dict()); reported next
+    # to the composite score and not part of it.  None when it did not run.
+    injected_lines: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -119,6 +122,7 @@ class SampleGrade:
             "facts": self.facts,
             "failure_classes": self.failure_classes,
             "evidence": self.evidence,
+            "injected_lines": self.injected_lines,
         }
 
 
@@ -446,11 +450,17 @@ def _detect_pdf_method() -> str:
 
 
 def _ensure_pdf(docx_path: str, dest_pdf: str, method: str) -> bool:
-    """Convert docx_path to a PDF at dest_pdf.  Reuses existing file."""
+    """Convert docx_path to a PDF at dest_pdf.
+
+    An existing PDF is reused only when it is not older than the DOCX, so a
+    re-rendered sample is never graded on the PDF of an earlier run.
+    """
     dest = Path(dest_pdf)
-    if dest.exists():
-        return True
     try:
+        if dest.exists():
+            if dest.stat().st_mtime >= Path(docx_path).stat().st_mtime:
+                return True
+            dest.unlink()
         from tailor.docx.pdf import docx_to_pdf
 
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -485,6 +495,7 @@ def grade_sample(
     gen_json_path: str | None = None,
     pdf_method: str | None = None,
     origin: str = "docx",
+    reference_docx_path: str | None = None,
 ) -> SampleGrade:
     """Grade one sample across all three evaluation dimensions.
 
@@ -503,6 +514,9 @@ def grade_sample(
     origin:               'docx' (default) or 'pdf'.  PDF-origin skips the
                           DOCX structure check and content injection check
                           (visual comparison via template PDF serves instead).
+    reference_docx_path:  DOCX version of the template, used by the line-level
+                          injection check.  Defaults to template_docx_path for
+                          origin='docx'; origin='pdf' needs it to run the check.
     """
     from .ir_validator import validate_ir, ir_score
     from .docx_comparator import compare_docx_structure
@@ -990,6 +1004,23 @@ def grade_sample(
     else:
         status = "fail"
 
+    # ── Line-level injection check (both origins, not part of the composite) ──
+    injected_lines: dict | None = None
+    reference_docx = reference_docx_path or (template_docx_path if origin == "docx" else None)
+    if gen_json_path and reference_docx and generated_pdf_ok:
+        try:
+            from .content_injection import check_injected_lines
+            llm_resume = json.loads(
+                Path(gen_json_path).read_text(encoding="utf-8")
+            ).get("llm_response", {}).get("resume") or ""
+            if llm_resume.strip():
+                injected_lines = check_injected_lines(
+                    llm_resume, generated_docx_path, generated_pdf_path, reference_docx,
+                    template_pdf_path if origin == "pdf" else None,
+                ).to_dict()
+        except Exception as exc:
+            evidence.insert(0, f"Line-level injection check failed: {exc}")
+
     facts: dict = {
         "origin": origin,
         "original_pages": orig_pages,
@@ -1014,4 +1045,5 @@ def grade_sample(
         facts=facts,
         failure_classes=list(dict.fromkeys(failure_classes)),
         evidence=evidence[:20],
+        injected_lines=injected_lines,
     )

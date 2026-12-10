@@ -61,6 +61,33 @@ def build_aggregate(grades: list[SampleGrade]) -> dict:
     }
 
 
+def injected_lines_totals(grades: list[SampleGrade]) -> dict:
+    """Sum the line-level injection results over *grades*."""
+    results = [g.injected_lines for g in grades if g.injected_lines]
+    return {
+        "checked": len(results),
+        "passed": sum(r["passed"] for r in results),
+        "expected": sum(r["expected"] for r in results),
+        "missing": sum(len(r["missing"]) for r in results),
+        "template_expected": sum(r["template_expected"] for r in results),
+        "template_lost": sum(len(r["template_lost"]) for r in results),
+    }
+
+
+def format_injected_lines(result: dict) -> str:
+    """One-line summary of a sample's line-level injection result."""
+    by_kind: dict[str, int] = {}
+    for m in result["missing"]:
+        key = m["section"] if m["kind"] == "text" else f"{m['section']} {m['kind']}"
+        by_kind[key] = by_kind.get(key, 0) + 1
+    detail = f" ({', '.join(f'{k}: {n}' for k, n in by_kind.items())})" if by_kind else ""
+    return (
+        f"{'OK' if result['passed'] else 'INCOMPLETE'}  "
+        f"LLM lines missing {len(result['missing'])}/{result['expected']}{detail}, "
+        f"template lines lost {len(result['template_lost'])}/{result['template_expected']}"
+    )
+
+
 def compare_baseline(
     grades: list[SampleGrade],
     baseline_path: str,
@@ -148,6 +175,18 @@ def write_summary_txt(
         for ev in g.evidence[:2]:
             lines.append(f"             {ev}")
     lines.append("")
+
+    incomplete = [g for g in grades if g.injected_lines and not g.injected_lines["passed"]]
+    if incomplete:
+        lines.append("--- Incomplete content (final DOCX and PDF, line by line) ---")
+        for g in incomplete:
+            lines.append(f"  [{g.facts.get('origin', '?')}] {g.sample_id}")
+            lines.append(f"      {format_injected_lines(g.injected_lines)}")
+            for m in g.injected_lines["missing"]:
+                lines.append(f"      missing   {m['section']}: {m['text'][:100]}")
+            for text in g.injected_lines["template_lost"]:
+                lines.append(f"      lost      template: {text[:100]}")
+        lines.append("")
 
     fc_freq = aggregate.get("failure_class_frequency", {})
     if fc_freq:
