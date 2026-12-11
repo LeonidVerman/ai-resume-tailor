@@ -2,6 +2,12 @@
 
 Reuses the same pipeline as test_format_roundtrip.py: parse_pdf,
 identity-serialize via _doc_to_llm_text, compile_resume_from_ir, docx_to_pdf.
+
+``run_pipeline_pdf2docx`` is an experimental alternative renderer: it skips
+the IR entirely and converts the PDF to a frame-based DOCX with pdf2docx,
+then to PDF with the same docx_to_pdf.  It exists to measure how faithfully a
+geometry-preserving DOCX survives the LibreOffice round trip on the golden
+samples (see doc/experiments/pdf2docx_roundtrip.md).
 """
 from __future__ import annotations
 
@@ -119,3 +125,73 @@ def run_pipeline(
         shutil.move(generated_pdf, pdf_out)
 
     return docx_out, pdf_out
+
+
+def run_pipeline_pdf2docx(
+    source_pdf_path: str,
+    run_dir: str,
+    lo_method: str = "subprocess",
+) -> tuple[str, str]:
+    """Experimental: PDF→DOCX via pdf2docx (no IR, no tailoring)→PDF.
+
+    Same contract as ``run_pipeline``: returns (docx_path, output_pdf_path)
+    inside *run_dir*, raises RuntimeError on failure.
+    """
+    from pdf2docx import Converter
+    from tailor.docx.pdf import docx_to_pdf
+
+    stem = Path(source_pdf_path).stem
+    docx_out = os.path.join(run_dir, f"{stem}.docx")
+    pdf_out = os.path.join(run_dir, f"{stem}.pdf")
+
+    cv = Converter(source_pdf_path)
+    try:
+        cv.convert(docx_out)
+    finally:
+        cv.close()
+    if not os.path.exists(docx_out):
+        raise RuntimeError(f"pdf2docx did not produce a DOCX at {docx_out}")
+
+    docx_to_pdf(docx_out, method=lo_method)
+    generated_pdf = os.path.splitext(docx_out)[0] + ".pdf"
+    if not os.path.exists(generated_pdf):
+        raise RuntimeError(f"docx_to_pdf did not produce a PDF at {generated_pdf}")
+    if generated_pdf != pdf_out:
+        shutil.move(generated_pdf, pdf_out)
+    return docx_out, pdf_out
+
+
+def run_pipeline_frames(
+    source_pdf_path: str,
+    run_dir: str,
+    lo_method: str = "subprocess",
+) -> tuple[str, str]:
+    """Experimental: PDF→frame-per-line DOCX (tailor.eval.frames_renderer)→PDF.
+
+    Same contract as ``run_pipeline``.
+    """
+    from tailor.docx.pdf import docx_to_pdf
+    from tailor.eval.frames_renderer import pdf_to_frames_docx
+
+    stem = Path(source_pdf_path).stem
+    docx_out = os.path.join(run_dir, f"{stem}.docx")
+    pdf_out = os.path.join(run_dir, f"{stem}.pdf")
+
+    pdf_to_frames_docx(Path(source_pdf_path).read_bytes(), docx_out)
+    if not os.path.exists(docx_out):
+        raise RuntimeError(f"frames renderer did not produce a DOCX at {docx_out}")
+
+    docx_to_pdf(docx_out, method=lo_method)
+    generated_pdf = os.path.splitext(docx_out)[0] + ".pdf"
+    if not os.path.exists(generated_pdf):
+        raise RuntimeError(f"docx_to_pdf did not produce a PDF at {generated_pdf}")
+    if generated_pdf != pdf_out:
+        shutil.move(generated_pdf, pdf_out)
+    return docx_out, pdf_out
+
+
+RENDERERS = {
+    "current": run_pipeline,
+    "pdf2docx": run_pipeline_pdf2docx,
+    "frames": run_pipeline_frames,
+}
