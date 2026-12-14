@@ -535,3 +535,75 @@ def test_a_column_is_on_one_page_when_its_first_and_last_words_are():
     doc.new_page().insert_text((320, 100), "Skills here Kotlin and Python")
     doc.new_page().insert_text((320, 100), "the last words")
     assert not _on_one_page(doc.tobytes(), column)
+
+
+# ── Skill grids ────────────────────────────────────────────────────────────
+
+_GRID = _RESUME + [
+    (50, 400, "Skills", 14, "hebo"),
+    (50, 420, "Old skill one"), (250, 420, "Old skill two"), (450, 420, "Old skill three"),
+    (50, 434, "Old skill four"), (250, 434, "Old skill five"), (450, 434, "Old skill six"),
+]
+
+
+def test_skills_in_a_grid_stay_in_a_grid():
+    text = _TEXT.replace("Languages: Kotlin, Python", "Languages: Kotlin, Python\nCloud: AWS, GCP\nData: Postgres, Kafka\nTools: Git")
+    document = _render(_pdf([_GRID]), text)
+    body = document.element.body
+    [grid] = [t for t in body.iter(qn("w:tbl")) if "Kotlin" in "".join(x.text or "" for x in t.iter(qn("w:t")))]
+    cells = ["".join(x.text or "" for x in c.iter(qn("w:t"))) for c in grid.iter(qn("w:tc"))]
+    assert len(cells) == 3          # the grid's three columns, filled top to bottom
+    assert "Languages" in cells[0] and "Cloud" in cells[0] and "Data" in cells[1] and "Tools" in cells[2]
+    assert "Old skill" not in "".join(x.text or "" for x in body.iter(qn("w:t")))
+
+
+def test_a_long_run_of_blanks_separates_two_cells():
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_text((50, 100), "Skills", fontsize=14, fontname="hebo")
+    for i, (a, b) in enumerate([("Java and C++", "Testing"), ("SQL databases", "Algorithms")]):
+        page.insert_text((60, 120 + 14 * i), a + " " * 12 + b, fontsize=10)
+    rows = [p for p in _paragraphs(read_pdf(doc.tobytes())) if "SQL" in p.text or "Java" in p.text]
+    assert ["".join(r.text for r in p.runs) for p in rows] == ["Java and C++\tTesting", "SQL databases\tAlgorithms"]
+
+
+def test_an_added_section_ends_with_a_rule_like_the_others():
+    def draw(page):
+        for y in (155, 265):
+            page.draw_line((50, y), (500, y), width=0.5)
+
+    resume = [
+        (50, 50, "Jane Doe", 20),
+        (50, 100, "Education", 14, "hebo"), (50, 120, "Technical University of Munich"),
+        (50, 140, "Master of Science in Computer Science, 2016"),
+        (50, 190, "Experience", 14, "hebo"),
+        (50, 210, "Engineer, Initech", 10, "hebo"), (470, 210, "2016 - 2020"),
+        (50, 226, "·  Old bullet about reports"), (50, 242, "·  Old bullet about audits"),
+        (50, 300, "References", 14, "hebo"), (50, 320, "Available upon request"),
+    ]
+    from tailor.rendering.engines.flow.placement import place_content
+
+    document = read_pdf(_pdf([resume], draw))
+    place_content(document, translate_resume_text(_TEXT))
+    order = []
+    for p in _paragraphs(document):
+        if p.text in ("Education", "Summary", "Experience", "Skills", "References"):
+            order.append(p.text)
+        if any(a.height < 3 and a.width > 300 for a in p.art):
+            order.append("RULE")
+    assert order == ["Education", "RULE", "Summary", "RULE", "Experience", "RULE", "Skills", "RULE", "References"]
+
+
+def test_a_sub_heading_inside_a_job_goes_with_the_old_text():
+    resume = [line for line in _RESUME if line[1] < 190 or line[1] > 270] + [
+        (50, 190, "Senior Engineer, Globex", 10, "hebo"), (470, 190, "2020 - 2024"),
+        (50, 204, "Acquired by Initech in 2023"),
+        (50, 220, "Joined as the first engineer and then built up the whole team."),
+        (50, 236, "Payments project", 10, "hebo"),
+        (50, 252, "·  Old bullet about invoices"),
+        (50, 266, "·  Old bullet about meetings"),
+    ]
+    lines = _docx_lines(_render(_pdf([resume]), _TEXT))
+    assert "Payments project" not in lines
+    assert "Acquired by Initech in 2023" in lines
+    assert lines.index("Acquired by Initech in 2023") < next(i for i, l in enumerate(lines) if "Rebuilt the invoice" in l)

@@ -17,7 +17,9 @@ import re
 import statistics
 from dataclasses import dataclass, replace
 
-from tailor.rendering.engines.flow.model import Columns, Flow, FlowDocument, Paragraph, Run, Style, iter_flows
+from tailor.rendering.engines.flow.model import (
+    Art, Column, Columns, Flow, FlowDocument, Paragraph, Run, Style, iter_flows,
+)
 from tailor.rendering.interface import ContentLine, TailoredContent
 
 _EDITABLE = ("summary", "experience", "skills")
@@ -330,6 +332,9 @@ def _replace_body(document: FlowDocument, sections: list[_Section], texts: list[
             _drop_grid_below(document, section)
         _insert_after(section.flow, section.heading, texts)
         return
+    if kind == "skills" and (grid := _grid(body)):
+        _replace_grid(document, section.flow, body, texts, grid)
+        return
     if kind == "summary":
         texts = [" ".join(texts)]
         # Only the prose is the summary; short lines around it belong to something else.
@@ -347,6 +352,115 @@ def _replace_body(document: FlowDocument, sections: list[_Section], texts: list[
         if other is not section and kind == "skills" and other.body:
             # Skills in several places: the first holds the new text.
             _swap(other.flow, other.body, [], 0)
+
+
+_BULLET_GLYPHS = "•·●▪■◦○∙‣-–*"
+
+
+@dataclass
+class _Cell:
+    x: float            # left edge: the bullet, or the text when there is none
+    bullet: bool
+
+
+def _is_bullet(text: str) -> bool:
+    text = text.strip()
+    return len(text) == 1 and (text in _BULLET_GLYPHS or "\uf000" <= text <= "\uf0ff")
+
+
+def _cells(p: Paragraph) -> list[_Cell]:
+    """Cells of a grid row: its text split at left tabs.  A bullet alone between tabs belongs to the next cell."""
+    parts = "".join(r.text for r in p.runs).split("\t")
+    if len(parts) < 2 or any(t.right for t in p.tabs):
+        return []
+    starts = [p.bullet_x if p.bullet else p.text_x] + sorted(t.x for t in p.tabs)
+    if len(starts) != len(parts):
+        return []
+    cells: list[_Cell] = []
+    pending: float | None = None
+    for i, (x, part) in enumerate(zip(starts, parts)):
+        if i and _is_bullet(part):
+            pending = x
+            continue
+        bullet = bool(p.bullet) if i == 0 else pending is not None or _is_bullet(part.lstrip()[:1])
+        cells.append(_Cell(pending if pending is not None else x, bullet))
+        pending = None
+    return cells if len(cells) >= 2 else []
+
+
+def _grid(body: list[Paragraph]) -> list[_Cell]:
+    """The cells of the rows when the skills stand in a grid, otherwise nothing."""
+    widest = max((_cells(p) for p in body), key=len, default=[])
+    rows = sum("\t" in "".join(r.text for r in p.runs) for p in body)
+    return widest if widest and rows >= 0.5 * len(body) else []
+
+
+def _replace_grid(
+    document: FlowDocument, flow: Flow, body: list[Paragraph], texts: list[str], grid: list[_Cell],
+) -> None:
+    """New skills in the grid of the old ones, column by column; long lines wrap in their column."""
+    row = _typical(body)
+    indent = row.text_x - row.bullet_x if row.bullet else 0.0
+    bullet = row.bullet or "•"
+    style = replace(row.style, underline=False, link="")
+    gaps = [p.gap for p in body[1:]] or [0.2 * row.line_height]
+    gap = statistics.median(gaps)
+    sizes = [len(texts) // len(grid) + (i < len(texts) % len(grid)) for i in range(len(grid))]
+    # The template's cells fit short items; long lines need columns of equal width.
+    share = (flow.x1 - grid[0].x) / len(grid)
+    grid = [replace(cell, x=grid[0].x + i * share) for i, cell in enumerate(grid)]
+    edges = [c.x for c in grid] + [flow.x1]
+    columns = []
+    for i, cell in enumerate(grid):
+        chunk = texts[sum(sizes[:i]):sum(sizes[:i + 1])]
+        right = edges[i + 1] - (4 if i + 1 < len(grid) else 0)
+        paragraphs = []
+        for k, text in enumerate(chunk):
+            p = replace(
+                row, runs=[Run(text, style)], tabs=[], art=[], align="left", gap=body[0].gap if k == 0 else gap,
+                bullet=bullet if cell.bullet else "", bullet_x=cell.x,
+                bullet_style=row.bullet_style or style, text_x=cell.x + (indent or 10.0) if cell.bullet else cell.x,
+                wrap_x=right, keep_next=False,
+            )
+            _set_text(p, text)
+            paragraphs.append(p)
+        if paragraphs:
+            columns.append(Column(cell.x, right, [Flow(paragraphs, cell.x, right)]))
+
+    at = _index(flow, body[0])
+    end = _index(flow, body[-1]) + 1
+    before, after = flow.paragraphs[:at], flow.paragraphs[end:]
+    rules = [a for p in body for a in p.art if a.height < 5 and a.width > 0.6 * (flow.x1 - flow.x0)]
+    if rules:
+        # A rule that closed the old skills closes the new ones.
+        rule = rules[-1]
+        drop = max(0.0, rule.y - body[-1].bottom)
+        separator = Paragraph(
+            [Run("", style)], flow.x0, flow.x1, top=rule.y, bottom=rule.y + 1, line_height=1, gap=drop, art=[rule],
+        )
+        if after:
+            after[0].gap = max(0.0, after[0].gap - drop - 1)
+        after = [separator] + after
+    blocks = [Flow(before, flow.x0, flow.x1)] if before else []
+    blocks.append(Columns(columns))
+    if after:
+        blocks.append(Flow(after, flow.x0, flow.x1))
+    _replace_block(document, flow, blocks)
+
+
+def _replace_block(document: FlowDocument, old: Flow, new: list) -> None:
+    def walk(blocks: list) -> bool:
+        for i, block in enumerate(blocks):
+            if block is old:
+                blocks[i:i + 1] = new
+                return True
+            if isinstance(block, Columns) and any(walk(c.blocks) for c in block.columns):
+                return True
+        return False
+
+    for group in document.groups:
+        if walk(group.blocks):
+            return
 
 
 def _drop_grid_below(document: FlowDocument, section: _Section) -> None:
@@ -467,8 +581,12 @@ def _add_section(document: FlowDocument, sections: list[_Section], kind: str, te
     in_flow = any(p is model for p in flow.paragraphs)
     if kind == "summary" and in_flow:
         at = _index(flow, model)
-    elif anchors and anchor.body and any(p is anchor.body[-1] for p in flow.paragraphs):
-        at = _index(flow, anchor.body[-1]) + 1
+    elif anchors and any(p is anchor.heading for p in flow.paragraphs):
+        # After the anchor's section, whose old body may have been replaced: before the next heading.
+        headings = {id(s.heading) for s in sections}
+        start = _index(flow, anchor.heading) + 1
+        at = next((i for i in range(start, len(flow.paragraphs)) if id(flow.paragraphs[i]) in headings),
+                  len(flow.paragraphs))
     else:
         at = len(flow.paragraphs)
     if at == 0:
@@ -477,7 +595,55 @@ def _add_section(document: FlowDocument, sections: list[_Section], kind: str, te
     ordinary = [
         p for f in document.flows() for p in f.paragraphs if not p.bullet and len(p.text.split()) >= 8
     ]
+    count = len(flow.paragraphs)
     _insert_after(flow, heading, texts if kind == "skills" else [" ".join(texts)], ordinary)
+    # Sections that end with a rule: the new one ends with one too.
+    end = _index(flow, heading) + 1 + len(flow.paragraphs) - count
+    above = flow.paragraphs[at - 1] if at else _block_above(document, flow)
+    closing = _closing_rule(above, flow) if above is not None else None
+    if closing and end < len(flow.paragraphs):
+        rule, distance, own = closing
+        last = flow.paragraphs[end - 1]
+        separator = Paragraph(
+            [Run("", replace(last.style, underline=False, link=""))], last.text_x, last.wrap_x,
+            top=rule.y, bottom=rule.y + 1, line_height=1, gap=distance, art=[replace(rule)],
+        )
+        following = flow.paragraphs[end]
+        if not own:     # the gap below was measured from the text, across the rule
+            following.gap = max(0.0, following.gap - distance - 1)
+        flow.paragraphs.insert(end, separator)
+
+
+def _block_above(document: FlowDocument, flow: Flow) -> Paragraph | None:
+    """The last paragraph of the block just above *flow*, when that block is a single flow."""
+    def walk(blocks: list) -> Paragraph | None | bool:
+        for i, block in enumerate(blocks):
+            if block is flow:
+                before = blocks[i - 1] if i else None
+                return before.paragraphs[-1] if isinstance(before, Flow) and before.paragraphs else None
+            if isinstance(block, Columns):
+                for column in block.columns:
+                    found = walk(column.blocks)
+                    if found is not False:
+                        return found
+        return False
+
+    for group in document.groups:
+        found = walk(group.blocks)
+        if found is not False:
+            return found
+    return None
+
+
+def _closing_rule(p: Paragraph, flow: Flow) -> tuple[Art, float, bool] | None:
+    """(rule, its distance below the text, whether it has a paragraph of its own) that ends a section at *p*."""
+    rules = [a for a in p.art if a.height < 6 and a.width > 0.6 * (flow.x1 - flow.x0)]
+    if not rules:
+        return None
+    if not p.text:
+        return rules[0], p.gap, True
+    below = [a for a in rules if a.y >= p.bottom - 3]
+    return (below[-1], max(0.0, below[-1].y - p.bottom), False) if below else None
 
 
 # ── Experience ─────────────────────────────────────────────────────────────
@@ -761,14 +927,21 @@ def _replace_role_body(
     old = [p for p in old if p.text and any(q is p for q in flow.paragraphs)]
     intros = [p for i, p in enumerate(old) if _is_intro(p, i, old) and not _TECH_LINE.match(p.text)]
     tech = [p for p in old if _TECH_LINE.match(p.text)]
-    notes = [p for p in old if _is_note(p)]
+    # Notes and title lines are at the top of the job; further down, a short
+    # line is a sub-heading of the old text, which the new text replaces.
+    # A note below the last line of the job belongs to the next job's heading.
+    content = [i for i, p in enumerate(old) if p.bullet or (len(p.text.split()) >= 4 and not _is_note(p))]
+    top = content[0] if content else len(old)
+    bottom = content[-1] + 1 if content else len(old)
+    notes = [p for p in old[:top] + old[bottom:] if _is_note(p)]
+    heading_area = old[:top]
     old = [p for p in old if not any(p is n for n in notes)]
     intros = [p for p in intros if not any(p is n for n in notes)]
     new_intro = [line.text for line in lines if line.kind == "intro"]
     # Short lines above the bullets are the job's title or the company, also when
     # the content repeats them in one line.
     first_bullet = next((i for i, p in enumerate(old) if p.bullet), 0)
-    titles = [p for p in old[:first_bullet] if len(p.text.split()) < 4]
+    titles = [p for p in old[:first_bullet] if len(p.text.split()) < 4 and any(p is q for q in heading_area)]
     above = {w for p in old[:first_bullet] for w in _words(p.text)}
     if titles and new_intro and len(_words(" ".join(new_intro)) & above) >= 0.8 * len(_words(" ".join(new_intro))):
         new_intro = []

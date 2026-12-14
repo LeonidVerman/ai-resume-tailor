@@ -39,6 +39,7 @@ _ICON = (5.0, 24.0)
 _MIN_GUTTER = 7.0
 _MAX_COLUMN_DEPTH = 3
 _TRACKING = (0.02, 0.25)
+_BLANKS = re.compile(r"(?<=\S) {6,}(?=\S)")   # blanks that move text to the next column
 _FOOT = 0.8                     # rules below all text and this far down the page close it
 _FOOT_GAP = 24.0        # letter spacing, relative to the font size
 
@@ -203,18 +204,22 @@ def _width_ratios(doc) -> dict[str, float]:
     return {key: width / reference for key, (width, reference) in totals.items() if reference}
 
 
-def _letter_spacing(page) -> dict[tuple[float, float], float]:
-    """Extra space between the letters of each span, by the span's origin.
+def _span_metrics(page) -> dict[tuple[float, float], tuple[float, tuple[float, float] | None]]:
+    """(letter spacing, left and right edge of the visible letters) of each span, by its origin.
 
-    It is the distance from one letter to the next beyond the letter's own
-    width.  Only spacing that most letters share counts; anything else is
-    kerning or a font with unusual widths.
+    Letter spacing is the distance from one letter to the next beyond the
+    letter's own width.  Only spacing that most letters share counts; anything
+    else is kerning or a font with unusual widths.
     """
-    result: dict[tuple[float, float], float] = {}
+    result: dict[tuple[float, float], tuple[float, tuple[float, float] | None]] = {}
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
             for span in line["spans"]:
                 chars = span["chars"]
+                visible = [c for c in chars if not c["c"].isspace()]
+                ink = (visible[0]["bbox"][0], visible[-1]["bbox"][2]) if visible else None
+                key = round(span["origin"][0], 1), round(span["origin"][1], 1)
+                result[key] = (0.0, ink)
                 gaps = [
                     b["origin"][0] - a["origin"][0] - (a["bbox"][2] - a["bbox"][0])
                     for a, b in zip(chars, chars[1:]) if not a["c"].isspace() and not b["c"].isspace()
@@ -227,7 +232,7 @@ def _letter_spacing(page) -> dict[tuple[float, float], float]:
                     _TRACKING[0] * size <= abs(typical) <= _TRACKING[1] * size and abs(typical) >= 0.25
                     and sum(abs(g - typical) < 0.3 for g in gaps) >= 0.6 * len(gaps)
                 ):
-                    result[round(span["origin"][0], 1), round(span["origin"][1], 1)] = round(typical, 2)
+                    result[key] = (round(typical, 2), ink)
     return result
 
 
@@ -241,7 +246,7 @@ def _read_fragments(page, bullets: set[tuple[str, str, int]], widths: dict[str, 
 
     links = [(fitz.Rect(l["from"]), l["uri"]) for l in page.get_links() if l.get("uri")]
     helvetica = fitz.Font("helv")
-    tracking = _letter_spacing(page)
+    metrics = _span_metrics(page)
     result: list[_Fragment] = []
     icons: list = []
     for block in page.get_text("dict", flags=fitz.TEXT_PRESERVE_WHITESPACE)["blocks"]:
@@ -266,13 +271,27 @@ def _read_fragments(page, bullets: set[tuple[str, str, int]], widths: dict[str, 
                 is_gap = not span["text"].strip() and width > 2.5 * span["size"]
                 if is_gap or (current and (
                     span["bbox"][0] - current[-1]["bbox"][2] > 1.5 * span["size"]
-                    or _spaces_between(current[-1]["text"], span["text"]) > 5
+                    or _spaces_between(current[-1].get("raw", current[-1]["text"]), span["text"]) > 5
                 )):
                     _add_fragment(result, current, links, helvetica, widths)
                     current = []
                 if not is_gap:
-                    span["tracking"] = tracking.get((round(span["origin"][0], 1), round(span["origin"][1], 1)), 0.0)
-                    current.append(span)
+                    span["tracking"], ink = metrics.get(
+                        (round(span["origin"][0], 1), round(span["origin"][1], 1)), (0.0, None),
+                    )
+                    text = span["text"]
+                    if ink and text.strip() not in _BULLETS and (
+                        text.startswith("  ") or text.endswith("  ")
+                    ):
+                        # Blanks that move text can be wider than they look; the letters show where it is.
+                        y0, y1 = span["bbox"][1], span["bbox"][3]
+                        span["raw"], span["text"] = span["text"], span["text"].strip()
+                        span["bbox"] = (ink[0], y0, ink[1], y1)
+                    *finished, last = _split_at_blanks(span, helvetica)
+                    for piece in finished:
+                        _add_fragment(result, current + [piece], links, helvetica, widths)
+                        current = []
+                    current.append(last)
             _add_fragment(result, current, links, helvetica, widths)
     for before, f in zip(result, result[1:]):
         # Blanks at the start of a piece can lie under the text before it.
@@ -282,6 +301,22 @@ def _read_fragments(page, bullets: set[tuple[str, str, int]], widths: dict[str, 
         ):
             f.spans[0] = replace(f.spans[0], x0=before.x1)
     return _drop_overprints(result), icons
+
+
+def _split_at_blanks(span: dict, helvetica) -> list[dict]:
+    """A span with a long run of blanks inside is two pieces of text, such as two grid cells."""
+    match = _BLANKS.search(span["text"])
+    if not match:
+        return [span]
+    text = span["text"]
+    x0, x1 = span["bbox"][0], span["bbox"][2]
+    scale = (x1 - x0) / max(helvetica.text_length(text, span["size"]), 1e-6)
+    end = x0 + scale * helvetica.text_length(text[:match.start()], span["size"])
+    cut = x0 + scale * helvetica.text_length(text[:match.end()], span["size"])
+    first = dict(span, text=text[:match.start()], bbox=(x0, span["bbox"][1], end, span["bbox"][3]))
+    second = dict(span, text=text[match.end():], bbox=(cut, span["bbox"][1], x1, span["bbox"][3]),
+                  origin=(cut, span["origin"][1]))
+    return [first, *_split_at_blanks(second, helvetica)]
 
 
 def _drop_overprints(fragments: list[_Fragment]) -> list[_Fragment]:

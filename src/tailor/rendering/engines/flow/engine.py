@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Callable
 
+from tailor.rendering.engines.flow.model import Columns
 from tailor.rendering.interface import ParsedDocument, RenderResult, SourceKind, TailoredContent
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,12 @@ class FlowEngine:
         pdf = self._lay_out(docx)
         if pdf is None or _pages(pdf) <= _pages(document.source):
             return RenderResult(docx=docx, engine=self.name, pdf=pdf)
-        fitting = [(block, side) for block, side in candidates if _on_one_page(pdf, block.columns[side])]
+        fitting = [
+            (block, side) for block, side in candidates
+            if _on_one_page(pdf, block.columns[side])
+            # A table cannot stand beside the floating sidebar.
+            and not any(isinstance(b, Columns) for b in block.columns[1 - side].blocks)
+        ]
         if not fitting:
             return RenderResult(docx=docx, engine=self.name, pdf=pdf)
         for block, sidebar in fitting:
