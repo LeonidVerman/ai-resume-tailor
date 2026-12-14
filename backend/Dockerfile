@@ -25,6 +25,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
+# Aliases for font families the rendering engines use and the image lacks.
+COPY backend/fonts/30-resume-font-aliases.conf /etc/fonts/conf.d/30-resume-font-aliases.conf
+
 # Copy dependency manifests first (layer cache friendly)
 COPY backend/pyproject.toml ./backend/pyproject.toml
 COPY pyproject.toml ./pyproject.toml

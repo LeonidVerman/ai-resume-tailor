@@ -21,7 +21,7 @@ from tailor.rendering.interface import (
     TailoredContent,
 )
 from tailor.rendering.pdf import docx_to_pdf_bytes
-from tailor.rendering.registry import DEFAULT_ENGINE, get_engine
+from tailor.rendering.registry import DEFAULT_ENGINE, ENGINE_FOR_SOURCE, engine_for, get_engine
 
 __all__ = [
     "ContentBlock",
@@ -29,11 +29,13 @@ __all__ = [
     "ContentRole",
     "ContentSection",
     "DEFAULT_ENGINE",
+    "ENGINE_FOR_SOURCE",
     "ParsedDocument",
     "RenderingEngine",
     "RenderResult",
     "SourceKind",
     "TailoredContent",
     "docx_to_pdf_bytes",
+    "engine_for",
     "get_engine",
 ]
