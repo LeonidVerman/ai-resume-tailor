@@ -1329,7 +1329,7 @@ def _join_pages(pages: list[PageGroup]) -> list[PageGroup]:
 def _join_blocks(blocks: list, following: list) -> bool:
     last, first = blocks[-1], following[0]
     if isinstance(last, Flow) and isinstance(first, Flow):
-        _close_gap(first)
+        _close_gap(first, [p for f in iter_flows(blocks) for p in f.paragraphs])
         last.paragraphs += first.paragraphs
     elif (
         isinstance(last, Columns) and isinstance(first, Columns)
@@ -1339,13 +1339,36 @@ def _join_blocks(blocks: list, following: list) -> bool:
         for a, b in zip(last.columns, first.columns):
             if b.blocks and not (a.blocks and _join_blocks(a.blocks, b.blocks)):
                 a.blocks += b.blocks
+    elif isinstance(last, Columns) and isinstance(first, Flow) and (column := _column_of(last, first)):
+        # The next page continues one of the columns, such as the main column beside a sidebar.
+        if not (column.blocks and _join_blocks(column.blocks, [first])):
+            column.blocks.append(first)
     else:
         return False
     blocks += following[1:]
     return True
 
 
-def _close_gap(flow: Flow) -> None:
-    """The space above the first line of a page is margin, not a gap in the text."""
-    if flow.paragraphs:
-        flow.paragraphs[0].gap = min(flow.paragraphs[0].gap, 6.0)
+def _column_of(block: Columns, flow: Flow) -> Column | None:
+    """The column of *block* that all the text of *flow* lies in."""
+    if not flow.paragraphs:
+        return None
+    left = min(min(p.text_x, p.bullet_x) if p.bullet else p.text_x for p in flow.paragraphs)
+    right = max(p.text_x for p in flow.paragraphs)
+    edges = [c.x0 for c in block.columns[1:]] + [float("inf")]
+    return next(
+        (c for c, end in zip(block.columns, edges) if c.x0 - 4 <= left and right < end), None,
+    )
+
+
+def _close_gap(flow: Flow, above: list[Paragraph]) -> None:
+    """The space above the first line of a page is margin, not a gap in the text.
+
+    The line gets the gap that lines like it have in the text it continues,
+    such as the space above a heading.
+    """
+    if not flow.paragraphs:
+        return
+    first = flow.paragraphs[0]
+    alike = [p.gap for p in above[1:] if p.style == first.style and bool(p.bullet) == bool(first.bullet)]
+    first.gap = statistics.median(alike) if alike else min(first.gap, 6.0)

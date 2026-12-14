@@ -52,12 +52,13 @@ class FlowEngine:
             return RenderResult(docx=docx, engine=self.name)
 
         # Columns are written as a table, whose page breaks can separate a
-        # heading from its text.  When the text runs onto a new page, the
-        # sidebar floats beside the other column instead, which then breaks
-        # like ordinary text.  A floating sidebar cannot continue on the next
-        # page, so only a sidebar that fits on one page floats.
+        # heading from its text and lose the artwork beside it.  When the text
+        # runs over more than one page, the sidebar floats beside the other
+        # column instead, which then breaks like ordinary text.  A floating
+        # sidebar cannot continue on the next page, so only a sidebar that
+        # fits on one page floats.
         pdf = self._lay_out(docx)
-        if pdf is None or _pages(pdf) <= _pages(document.source):
+        if pdf is None or _pages(pdf) < 2:
             return RenderResult(docx=docx, engine=self.name, pdf=pdf)
         fitting = [
             (block, side) for block, side in candidates

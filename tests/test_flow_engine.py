@@ -607,3 +607,22 @@ def test_a_sub_heading_inside_a_job_goes_with_the_old_text():
     assert "Payments project" not in lines
     assert "Acquired by Initech in 2023" in lines
     assert lines.index("Acquired by Initech in 2023") < next(i for i, l in enumerate(lines) if "Rebuilt the invoice" in l)
+
+
+def test_a_page_that_continues_the_main_column_joins_it():
+    page_two = [(50, 60 + 16 * i, f"Continued experience line number {i} of the main column") for i in range(4)]
+    document = read_pdf(_pdf([_TWO_COLUMNS, page_two]))
+    assert len(document.groups) == 1                  # no page break of its own
+    [columns] = [b for b in document.groups[0].blocks if isinstance(b, Columns)]
+    main = [p.text for f in iter_flows(columns.columns[0].blocks) for p in f.paragraphs]
+    assert main[-1].endswith("Continued experience line number 3 of the main column")
+
+
+def test_a_heading_at_the_top_of_the_next_page_keeps_the_space_of_headings():
+    page_one = [(50, 60, "Experience", 14, "hebo")] + [
+        (50, 80 + 14 * i, f"Sentence {i} of the first page, long enough to be ordinary text.") for i in range(10)
+    ] + [(50, 260, "Projects", 14, "hebo"), (50, 280, "A project that the candidate built on weekends.")]
+    page_two = [(50, 60, "Awards", 14, "hebo"), (50, 80, "An award the candidate received for the project.")]
+    paragraphs = _paragraphs(read_pdf(_pdf([page_one, page_two])))
+    gaps = {p.text: p.gap for p in paragraphs}
+    assert gaps["Awards"] == pytest.approx(gaps["Projects"], abs=0.5)
