@@ -814,6 +814,22 @@ def _template_role_lines(
     """
     llm_words = [_word_set(line) for line in llm_identity]
     llm_years = [set(_YEAR_RE.findall(line)) for line in llm_identity]
+
+    def matches(line: str) -> tuple[bool, bool]:
+        """(same words, same years) as a title, company or date line of the LLM."""
+        words, years = _word_set(line), set(_YEAR_RE.findall(line))
+        return (
+            bool(words) and any(len(words & w) / len(words) >= 0.75 for w in llm_words),
+            bool(years) and any(years <= y for y in llm_years),
+        )
+
+    def is_role_text(line: tuple[str, bool] | None) -> bool:
+        """A bullet or prose of a role, not one of its title, company or date lines."""
+        if line is None:
+            return False
+        text, is_bullet = line
+        return is_bullet or (len(text.split()) >= _PROSE_MIN_WORDS and not any(matches(text)))
+
     identity: list[str] = []
     adjuncts: list[str] = []
     paragraphs = _docx_paragraphs(template_docx_path)
@@ -821,13 +837,18 @@ def _template_role_lines(
     for i, (text, is_bullet) in enumerate(paragraphs):
         if _PLACEHOLDER_RE.search(text):
             continue
-        for line in filter(None, map(str.strip, text.split("\n"))):
+        lines = [line for line in map(str.strip, text.split("\n")) if line]
+        for j, line in enumerate(lines):
             if is_bullet or len(line.split()) > _IDENTITY_MAX_WORDS or len(_squash(line)) < 4:
                 continue
-            words, years = _word_set(line), set(_YEAR_RE.findall(line))
-            if (words and any(len(words & w) / len(words) >= 0.75 for w in llm_words)) or (
-                years and any(years <= y for y in llm_years)
-            ):
+            same_words, same_years = matches(line)
+            # A dated line between a role's bullets or prose is a sub-heading of
+            # the old text, which the LLM rewrites, not the role's dates.
+            above = (lines[j - 1], False) if j else _paragraph(paragraphs, i - 1)
+            below = (lines[j + 1], False) if j + 1 < len(lines) else _paragraph(paragraphs, i + 1)
+            if same_years and not same_words and is_role_text(above) and is_role_text(below):
+                continue
+            if same_words or same_years:
                 identity.append(line)
                 last_identity = i
         if last_identity is None or is_bullet or last_identity == i:
@@ -842,6 +863,13 @@ def _template_role_lines(
         if is_intro or _HIGHLIGHTS_LINE_RE.match(text) or (_TECH_LINE_RE.match(text) and paragraphs[i - 1][1]):
             adjuncts.append(" ".join(text.split()))
     return list(dict.fromkeys(identity)), list(dict.fromkeys(adjuncts))
+
+
+def _paragraph(paragraphs: list[tuple[str, bool]], i: int) -> tuple[str, bool] | None:
+    """The line of paragraph *i* next to the paragraph before or after it."""
+    if not 0 <= i < len(paragraphs):
+        return None
+    return paragraphs[i]
 
 
 def _all_docx_text(docx_path: str) -> str:

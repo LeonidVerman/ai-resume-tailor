@@ -190,6 +190,18 @@ def test_role_identity_and_dropped_originals_kept(tmp_path):
     assert result.originals_expected == 2
 
 
+def test_dated_sub_heading_between_role_bullets_is_not_the_roles_dates(tmp_path):
+    template = list(_ROLE_TEMPLATE)
+    at = template.index("• Did old things.") + 1
+    template[at:at] = ["Platform work (2020)", "• Did more old things for the platform team every single week."]
+    result = check_injected_lines(
+        _ROLE_LLM.format(title="Senior Engineer", dates="March 2020 - Present"),
+        _docx(tmp_path / "out.docx", _ROLE_OUTPUT), _pdf(tmp_path / "out.pdf", _ROLE_OUTPUT),
+        _docx(tmp_path / "template.docx", template),
+    )
+    assert result.identity_lost == [] and result.identity_expected == 3
+
+
 @pytest.mark.parametrize("line", ["Acme Corp, Berlin", "Senior Engineer", "March 2020 - Present"])
 def test_lost_company_title_or_date_is_reported(tmp_path, line):
     result = _check_role(tmp_path, [x for x in _ROLE_OUTPUT if x != line])
