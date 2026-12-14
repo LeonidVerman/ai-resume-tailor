@@ -287,19 +287,20 @@ def _render_docx_fallback(doc, part: str, text: str, db) -> bytes:
     # structured_resume_id is stored in resume_jsonb since the generation fix.
     template_bytes: bytes | None = None
     template_ir_dict: dict | None = None
+    source_pdf: bytes | None = None
     resume_id = (doc.resume_jsonb or {}).get("structured_resume_id")
     if resume_id:
         try:
             resume = StructuredResumeRepository(db).get_by_id(resume_id)
             if resume:
-                if resume.template_ir_jsonb:
-                    template_ir_dict = resume.template_ir_jsonb
-                elif resume.source_file_url:
+                # PDF resumes are rendered from the original PDF; the stored parse
+                # is the fallback when it cannot be loaded.
+                template_ir_dict = resume.template_ir_jsonb
+                if resume.source_file_url:
                     raw = _storage_svc().get_bytes(resume.source_file_url)
                     if raw[:4] == b'%PDF':
-                        from tailor.compiler.pdf_parser import parse_pdf
-                        template_ir_dict = parse_pdf(raw).to_dict()
-                    else:
+                        source_pdf = raw
+                    elif not template_ir_dict:
                         template_bytes = raw
         except Exception as exc:
             logger.warning("Could not load resume template for fallback render (doc=%s): %s", doc.id, exc)
@@ -307,7 +308,9 @@ def _render_docx_fallback(doc, part: str, text: str, db) -> bytes:
         logger.warning("doc=%s resume_jsonb has no structured_resume_id; fallback will use default template", doc.id)
 
     try:
-        return svc.render_resume_docx(text, template_bytes=template_bytes, template_ir_dict=template_ir_dict)
+        return svc.render_resume_docx(
+            text, template_bytes=template_bytes, template_ir_dict=template_ir_dict, source_pdf=source_pdf,
+        )
     except Exception as exc:
         logger.error("Resume DOCX render failed for doc=%s: %s", doc.id, exc)
         raise HTTPException(

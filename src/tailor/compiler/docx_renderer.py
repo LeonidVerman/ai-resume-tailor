@@ -2243,13 +2243,13 @@ def _render_pdf_single_col_with_groups(
                         else:
                             etree.SubElement(_tc2, f"{{{_W}}}p")
                     # Emit h_rule as a standalone paragraph before the table so the
-                # divider line spans the full text width and has the correct gap.
-                if _rule_img:
-                    _hr_para = etree.Element(f"{{{_W}}}p")
-                    etree.SubElement(_hr_para, f"{{{_W}}}pPr")
-                    _apply_h_rule_top_border(_hr_para, _rule_img)
-                    return [_hr_para, _lbl_tbl]  # heading_elem is inside the table
-                return [_lbl_tbl]  # heading_elem is inside the table; discard elems
+                    # divider line spans the full text width and has the correct gap.
+                    if _rule_img:
+                        _hr_para = etree.Element(f"{{{_W}}}p")
+                        etree.SubElement(_hr_para, f"{{{_W}}}pPr")
+                        _apply_h_rule_top_border(_hr_para, _rule_img)
+                        return [_hr_para, _lbl_tbl]  # heading_elem is inside the table
+                    return [_lbl_tbl]  # heading_elem is inside the table; discard elems
                 # Standard 2-col body table: heading is standalone above the table
                 if _rule_img:
                     _apply_h_rule_top_border(heading_elem, _rule_img)

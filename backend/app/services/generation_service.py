@@ -269,6 +269,17 @@ class GenerationService:
 
     # ── Render & upload ────────────────────────────────────────────────────
 
+    def _load_source_pdf(self, resume) -> bytes | None:
+        """The original PDF of a PDF-sourced resume, or None when it cannot be loaded."""
+        if not resume.source_file_url:
+            return None
+        try:
+            data = self._storage_service.get_bytes(resume.source_file_url)
+        except Exception as exc:
+            logger.warning("Resume id=%s: original PDF could not be loaded (%s).", resume.id, exc)
+            return None
+        return data if data[:4] == b"%PDF" else None
+
     def _render_and_upload(self, user_id, run_id, tailored_doc, resume, result) -> "dict | None":
         """Render the 4 artifacts and upload them to storage.
 
@@ -281,6 +292,7 @@ class GenerationService:
 
         template_bytes: bytes | None = None
         template_ir_dict: dict | None = None
+        source_pdf: bytes | None = None
 
         # Load upload-time classification (the final, validated section).
         # Falls back to None gracefully so rendering always proceeds.
@@ -295,26 +307,23 @@ class GenerationService:
                 )
 
         if resume.template_ir_jsonb:
-            # PDF-sourced resume: use the stored ResumeDocument IR directly.
+            # PDF-sourced resume: the flow engine renders it from the original PDF.
+            # The stored parse is the fallback when the file cannot be loaded.
             template_ir_dict = resume.template_ir_jsonb
-            logger.info("Resume id=%s: using stored PDF IR for rendering.", resume.id)
+            source_pdf = self._load_source_pdf(resume)
+            logger.info(
+                "Resume id=%s: rendering PDF resume from %s.",
+                resume.id, "the original PDF" if source_pdf else "the stored IR",
+            )
         elif resume.source_file_url:
             raw_bytes = self._storage_service.get_bytes(resume.source_file_url)
             if raw_bytes[:4] == b'%PDF':
-                # PDF in storage but no stored IR (legacy upload without IR column).
-                # Re-parse the PDF on the fly so we never fall back to the CLI template.
+                # PDF in storage but no stored IR (upload from before the IR column).
                 logger.info(
-                    "Resume id=%s: no stored IR — re-parsing PDF from storage key=%s.",
+                    "Resume id=%s: no stored IR — rendering the PDF from storage key=%s.",
                     resume.id, resume.source_file_url,
                 )
-                try:
-                    from tailor.compiler.pdf_parser import parse_pdf
-                    template_ir_dict = parse_pdf(raw_bytes).to_dict()
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"Resume id={resume.id} is a PDF that could not be parsed "
-                        f"for rendering ({exc}). Please re-upload the resume."
-                    ) from exc
+                source_pdf = raw_bytes
             else:
                 # DOCX — use bytes directly as the template.
                 template_bytes = raw_bytes
@@ -329,14 +338,17 @@ class GenerationService:
         url_updates: dict = {}
         updated_ir_dict: dict | None = None
 
+        laid_out_pdf: bytes | None = None
         if result.resume:
             try:
-                resume_docx_bytes, updated_ir_dict = rendering_svc.render_resume_for_generation(
+                rendered = rendering_svc.render_resume(
                     result.resume,
                     template_bytes=template_bytes,
                     template_ir_dict=template_ir_dict,
                     classification_dict=classification_dict,
+                    source_pdf=source_pdf,
                 )
+                resume_docx_bytes, updated_ir_dict, laid_out_pdf = rendered.docx, rendered.debug_model, rendered.pdf
                 url_updates["resume_docx_url"] = self._storage_service.upload_resume_docx(
                     user_id, run_id, resume_docx_bytes
                 )
@@ -348,7 +360,8 @@ class GenerationService:
 
         if resume_docx_bytes:
             try:
-                resume_pdf_bytes = rendering_svc.render_resume_pdf(resume_docx_bytes)
+                # The engine may have laid the DOCX out already.
+                resume_pdf_bytes = laid_out_pdf or rendering_svc.render_resume_pdf(resume_docx_bytes)
                 url_updates["resume_pdf_url"] = self._storage_service.upload_resume_pdf(
                     user_id, run_id, resume_pdf_bytes
                 )

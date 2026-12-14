@@ -1,5 +1,20 @@
 # Release Notes
 
+## 0.9.1.BETA — 2026-12-14
+
+### New features
+- **#113 PDF rendering - fix remaining general problems** (PR #199): PDF resumes are now rendered by a new **flow engine**. It reads the PDF into paragraphs with their measured fonts, spacing and positions and writes natively flowing DOCX text, so the result looks like the original and still wraps when the tailored text is longer; DOCX resumes keep the existing engine, which stays available. On the 40 golden samples: bullets keep their size, shape, colour and height; light and semibold fonts and letter spacing are kept, and a missing font gets one substitute for the whole document; skill grids stay grids; added Summary and Skills sections follow the template's section rules and are placed after Experience; Skills are always rewritten, and the LLM's copy of the old skills is dropped. Text is no longer shrunk to keep the page count: longer content continues on a new page, later pages continue the column they belong to, and in two-column layouts that run over a page the sidebar floats beside the main column so headings stay with their text across page breaks. Remaining problems are tracked in #198.
+- **Rendering library** (PR #195): resumes are rendered through a standalone library (`tailor.rendering`) with replaceable engines; production uses the flow engine for PDF and the existing compiler for DOCX resumes.
+- **Line-level content check** (PR #196): `grade_layout` checks the final DOCX and PDF line by line against the rewrite rules (LLM text for Summary, Experience and Skills; titles, companies and dates from the template; replaced text gone) and never grades stale renders; `--engine` selects the engine for rendering, grading and comparison.
+
+### Bug fixes
+- **#197 PDF-origin resumes lose the candidate's name and contacts when page 2 repeats the header**: the flow engine keeps the header on page 1 and drops only its repetition on later pages (samples 37, 34, 2).
+- **#191 PDF-origin render crashes with UnboundLocalError on `_lbl_tbl`**: two-column body rows under a standalone heading render again instead of crashing (golden sample 4).
+- **#160 Unify the PDF render pipeline**: rendering from the stored IR runs every stage of the fresh-parse path, and the serialized IR keeps mixed-bold role headers and contact icons.
+- **Production smoke test** (PR #190): the guest upload waits until the file input is enabled.
+
+---
+
 ## 0.9.0.6.BETA — 2026-12-08
 
 ### Bug fixes

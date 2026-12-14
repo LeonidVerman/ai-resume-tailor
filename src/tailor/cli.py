@@ -9,6 +9,7 @@ import sys
 logger = logging.getLogger(__name__)
 
 from tailor.config import ASSESS_MODEL, ASSESS_TEMPERATURE, COVER_TEMPLATE, OUTPUT_DIR, RESUME_TEMPLATE
+from tailor.content_translator import translate_resume_text
 from tailor.core_generation.llm import extract_metadata_ai, tailor_documents
 from tailor.debug import save_debug_data
 from tailor.diff import diff_resume
@@ -17,6 +18,7 @@ from tailor.docx.template_fill import normalize_cover_letter, read_docx, save_do
 from tailor.job import JobData
 from tailor.job.scrape import scrape_job_url
 from tailor.prompts import _read_text_file
+from tailor.rendering import get_engine
 
 
 def _confirm_overwrite(path, force=False):
@@ -25,6 +27,16 @@ def _confirm_overwrite(path, force=False):
         return True
     answer = input(f"File already exists: {path}\nOverwrite? [y/N] ").strip().lower()
     return answer in ("y", "yes")
+
+
+def _render_resume(template_path, output_path, resume_text):
+    """Fill the resume template with *resume_text* and write the DOCX."""
+    with open(template_path, "rb") as f:
+        template = f.read()
+    engine = get_engine()
+    result = engine.render(engine.parse(template, "docx"), translate_resume_text(resume_text))
+    with open(output_path, "wb") as f:
+        f.write(result.docx)
 
 
 def main():
@@ -215,7 +227,7 @@ def _main_tailor() -> None:
     if result.resume is None:
         print("Warning: LLM response did not include a resume. Skipping resume generation.")
     elif _confirm_overwrite(resume_docx, args.force):
-        save_doc_from_template(RESUME_TEMPLATE, resume_docx, result.resume)
+        _render_resume(RESUME_TEMPLATE, resume_docx, result.resume)
         resume_pdf = os.path.splitext(resume_docx)[0] + ".pdf"
         if _confirm_overwrite(resume_pdf, args.force):
             docx_to_pdf(resume_docx)
