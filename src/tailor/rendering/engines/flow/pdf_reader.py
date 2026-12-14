@@ -8,6 +8,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from tailor.rendering.engines.flow.artwork import read_artwork
+from tailor.rendering.engines.flow.bullets import measure_bullets
 from tailor.rendering.engines.flow.fonts import font_family, is_bold, is_italic
 from tailor.rendering.engines.flow.model import (
     Art, Column, Columns, Flow, FlowDocument, PageGroup, Paragraph, Run, Style, TabStop, iter_flows,
@@ -37,6 +38,9 @@ _ICON_FONT = re.compile(r"awesome|icon|glyph|dingbat|webdings", re.IGNORECASE)
 _ICON = (5.0, 24.0)
 _MIN_GUTTER = 7.0
 _MAX_COLUMN_DEPTH = 3
+_TRACKING = (0.02, 0.25)
+_FOOT = 0.8                     # rules below all text and this far down the page close it
+_FOOT_GAP = 24.0        # letter spacing, relative to the font size
 
 
 @dataclass
@@ -101,7 +105,8 @@ def read_pdf(data: bytes) -> FlowDocument:
     doc = fitz.open(stream=data, filetype="pdf")
     text_free = fitz.open(stream=data, filetype="pdf")
     bullets = _symbol_bullets(doc)
-    read = [_read_fragments(page, bullets) for page in doc]
+    widths = _width_ratios(doc)
+    read = [_read_fragments(page, bullets, widths) for page in doc]
     fragments = [r[0] for r in read]
     copies = _copies_of_first_page(fragments)
     if not copies:
@@ -147,6 +152,7 @@ def read_pdf(data: bytes) -> FlowDocument:
         bottom=max(
             [6.0, min(36.0, height - lowest - 2) - (14 if len(pages) == 1 else 0)]
             + [height - min(p.top for f in g.fixed for p in f.paragraphs) + 4 for g in groups if g.fixed]
+            + [g.foot_room for g in groups]
         ),
     )
 
@@ -177,12 +183,65 @@ def _symbol_bullets(doc) -> set[tuple[str, str, int]]:
     return {glyph for glyph, count in uses.items() if count >= 3}
 
 
-def _read_fragments(page, bullets: set[tuple[str, str, int]]) -> tuple[list[_Fragment], list]:
+def _width_ratios(doc) -> dict[str, float]:
+    """Width of the text of each font family relative to Helvetica, over the whole document.
+
+    One ratio per family keeps all its text in the same substitute font.
+    """
+    import fitz
+
+    helvetica = fitz.Font("helv")
+    totals: dict[str, list[float]] = {}
+    for page in doc:
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                for span in line["spans"]:
+                    if len(span["text"].strip()) >= 4 and not _is_unreadable(span):
+                        total = totals.setdefault(_family_key(span["font"]), [0.0, 0.0])
+                        total[0] += span["bbox"][2] - span["bbox"][0]
+                        total[1] += helvetica.text_length(span["text"], span["size"])
+    return {key: width / reference for key, (width, reference) in totals.items() if reference}
+
+
+def _letter_spacing(page) -> dict[tuple[float, float], float]:
+    """Extra space between the letters of each span, by the span's origin.
+
+    It is the distance from one letter to the next beyond the letter's own
+    width.  Only spacing that most letters share counts; anything else is
+    kerning or a font with unusual widths.
+    """
+    result: dict[tuple[float, float], float] = {}
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                chars = span["chars"]
+                gaps = [
+                    b["origin"][0] - a["origin"][0] - (a["bbox"][2] - a["bbox"][0])
+                    for a, b in zip(chars, chars[1:]) if not a["c"].isspace() and not b["c"].isspace()
+                ]
+                if len(gaps) < 3:
+                    continue
+                typical = statistics.median(gaps)
+                size = span["size"]
+                if (
+                    _TRACKING[0] * size <= abs(typical) <= _TRACKING[1] * size and abs(typical) >= 0.25
+                    and sum(abs(g - typical) < 0.3 for g in gaps) >= 0.6 * len(gaps)
+                ):
+                    result[round(span["origin"][0], 1), round(span["origin"][1], 1)] = round(typical, 2)
+    return result
+
+
+def _family_key(font: str) -> str:
+    return re.split(r"[-,]", re.sub(r"^[A-Z]{6}\+", "", font), maxsplit=1)[0]
+
+
+def _read_fragments(page, bullets: set[tuple[str, str, int]], widths: dict[str, float]) -> tuple[list[_Fragment], list]:
     """Return (text, boxes of icon font glyphs)."""
     import fitz
 
     links = [(fitz.Rect(l["from"]), l["uri"]) for l in page.get_links() if l.get("uri")]
     helvetica = fitz.Font("helv")
+    tracking = _letter_spacing(page)
     result: list[_Fragment] = []
     icons: list = []
     for block in page.get_text("dict", flags=fitz.TEXT_PRESERVE_WHITESPACE)["blocks"]:
@@ -200,7 +259,7 @@ def _read_fragments(page, bullets: set[tuple[str, str, int]]) -> tuple[list[_Fra
                         span["text"] = "• "     # bullet of a symbol font
                     else:
                         icons.append(box)
-                        _add_fragment(result, current, links, helvetica)
+                        _add_fragment(result, current, links, helvetica, widths)
                         current = []
                         continue
                 width = span["bbox"][2] - span["bbox"][0]
@@ -209,11 +268,12 @@ def _read_fragments(page, bullets: set[tuple[str, str, int]]) -> tuple[list[_Fra
                     span["bbox"][0] - current[-1]["bbox"][2] > 1.5 * span["size"]
                     or _spaces_between(current[-1]["text"], span["text"]) > 5
                 )):
-                    _add_fragment(result, current, links, helvetica)
+                    _add_fragment(result, current, links, helvetica, widths)
                     current = []
                 if not is_gap:
+                    span["tracking"] = tracking.get((round(span["origin"][0], 1), round(span["origin"][1], 1)), 0.0)
                     current.append(span)
-            _add_fragment(result, current, links, helvetica)
+            _add_fragment(result, current, links, helvetica, widths)
     for before, f in zip(result, result[1:]):
         # Blanks at the start of a piece can lie under the text before it.
         if (
@@ -263,7 +323,7 @@ def _is_unreadable(span: dict) -> bool:
     return bool(_ICON_FONT.search(span["font"])) or all(c == "\ufffd" or "\ue000" <= c <= "\uf8ff" for c in text)
 
 
-def _add_fragment(result: list[_Fragment], spans: list[dict], links, helvetica) -> None:
+def _add_fragment(result: list[_Fragment], spans: list[dict], links, helvetica, widths: dict[str, float]) -> None:
     while spans and not spans[0]["text"].strip():
         spans = spans[1:]
     while spans and not spans[-1]["text"].strip():
@@ -273,7 +333,7 @@ def _add_fragment(result: list[_Fragment], spans: list[dict], links, helvetica) 
     main = max(spans, key=lambda s: len(s["text"].strip()))
     result.append(_Fragment(
         spans=_trim([
-            _Span(s["text"], s["bbox"][0], s["bbox"][2], s["size"], _style(s, links, helvetica))
+            _Span(s["text"], s["bbox"][0], s["bbox"][2], s["size"], _style(s, links, widths))
             for s in spans
         ], helvetica),
         baseline=main["origin"][1],
@@ -304,19 +364,20 @@ def _trim(spans: list[_Span], helvetica) -> list[_Span]:
     return spans
 
 
-def _style(span: dict, links, helvetica) -> Style:
+def _style(span: dict, links, widths: dict[str, float]) -> Style:
     import fitz
 
-    box, text = fitz.Rect(span["bbox"]), span["text"].strip()
-    ratio = None
-    if len(text) >= 4:
-        ratio = box.width / max(helvetica.text_length(span["text"], span["size"]), 1)
+    box = fitz.Rect(span["bbox"])
+    ratio = widths.get(_family_key(span["font"]))
     center = fitz.Point((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
+    family = font_family(span["font"], span["flags"], ratio)
     return Style(
-        font=font_family(span["font"], span["flags"], ratio),
+        font=family,
         size=round(span["size"] * 2) / 2,
-        bold=is_bold(span["font"], span["flags"]),
+        # A semibold family is already heavier; bold on top of it is too heavy.
+        bold=is_bold(span["font"], span["flags"]) and not family.endswith("Semibold"),
         italic=is_italic(span["font"], span["flags"]),
+        tracking=span.get("tracking", 0.0),
         color=f"{span['color'] & 0xFFFFFF:06X}",
         link=next((uri for rect, uri in links if rect.contains(center)), ""),
     )
@@ -932,18 +993,19 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
 
     text_right = max(f.x1 for f in fragments)
     blocks = build(_split_bands(fragments, _wide_rules(art, left, text_right), left, right))
+    measure_bullets(page, [p for flow in iter_flows(blocks) for p in flow.paragraphs])
     _measure(blocks, top, _line_pitches(list(iter_flows(blocks))))
 
     _limit_by_dividers(blocks, art)
     blocks = _split_rows(blocks, top)
 
     text_end = max(f.y1 for f in fragments)
-    art = _place_separators(blocks, art, left, right)
+    art, foot = _place_separators(blocks, art, left, right, page.rect.height)
 
     used_dots = {id(dots[i]) for i in used}
     taken = [dots[i] for i in used]
     paragraphs = [(flow, p) for flow in iter_flows(blocks) for p in flow.paragraphs]
-    pinned, repeated = [], []
+    pinned, repeated = list(foot), []
     width, height = page.rect.width, page.rect.height
     for item in art:
         if id(item) in used_dots or (max(item.width, item.height) < 6 and any(
@@ -963,6 +1025,10 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
     _detach_rules(blocks)
     _set_gaps(blocks, top)
     group = PageGroup(width, height, blocks, pinned, repeated)
+    if foot:
+        # Text keeps the distance it had from the rule, at most a few lines.
+        rule = min(a.y for a in foot)
+        group.foot_room = height - rule + min(_FOOT_GAP, max(2.0, rule - text_end))
     group.fixed = _take_footer(group)
     group.header_bottom = max(
         [a.y + a.height for a in pinned if a.y < 0.15 * height and a.width > 0.4 * width], default=0.0,
@@ -970,10 +1036,17 @@ def _read_page(page, fragments, art: list[Art], dots: list[Art], left: float, ri
     return group
 
 
-def _place_separators(blocks: list, art: list[Art], left: float, right: float) -> list[Art]:
-    """Put wide rules between two blocks into the text flow; return the other artwork."""
+def _place_separators(
+    blocks: list, art: list[Art], left: float, right: float, height: float,
+) -> tuple[list[Art], list[Art]]:
+    """Put wide rules between two blocks into the text flow.
+
+    Return (the other artwork, rules below all text at the foot of the page).
+    Those close the page like a frame; they stay where they are, and longer
+    text continues on the next page instead of pushing them off this one.
+    """
     style = next(p.style for flow in iter_flows(blocks) for p in flow.paragraphs)
-    remaining = []
+    remaining, foot = [], []
     for item in art:
         if item.height >= 5 or item.width < 0.6 * (right - left):
             remaining.append(item)
@@ -988,11 +1061,14 @@ def _place_separators(blocks: list, art: list[Art], left: float, right: float) -
         if at is None:
             remaining.append(item)
             continue
+        if at == len(blocks) and item.y > _FOOT * height:
+            foot.append(item)
+            continue
         y = max(ends[at - 1], item.y - 0.5)
         blocks.insert(at, Flow([Paragraph(
             [Run("", style)], left, right, top=y, bottom=y + 1, line_height=1, art=[item],
         )], left, right))
-    return remaining
+    return remaining, foot
 
 
 def _detach_rules(blocks: list) -> None:

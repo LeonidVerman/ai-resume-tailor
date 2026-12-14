@@ -14,12 +14,19 @@ from docx.oxml.ns import qn
 from tailor.content_translator import translate_resume_text
 from tailor.rendering import get_engine
 from tailor.rendering.engines.flow.docx_writer import write_docx
-from tailor.rendering.engines.flow.fitting import fit_pages, text_height
 from tailor.rendering.engines.flow.fonts import font_family
 from tailor.rendering.engines.flow.model import Columns, iter_flows
 from tailor.rendering.engines.flow.pdf_reader import BASELINE, read_pdf
 
 _SAMPLES = Path(__file__).parent / "samples"
+
+
+@pytest.fixture(autouse=True)
+def _no_layout(monkeypatch):
+    """Rendering does not lay the DOCX out with LibreOffice here; the sidebar tests do it themselves."""
+    from tailor.rendering.engines.flow.engine import FlowEngine
+
+    monkeypatch.setattr(FlowEngine, "_lay_out", lambda self, docx: None)
 
 
 def _sample(number: int) -> bytes:
@@ -158,6 +165,10 @@ def test_scan_is_rejected():
 
 @pytest.mark.parametrize("name,flags,ratio,expected", [
     ("ABCDEF+Calibri-Bold", 0, None, "Calibri"),
+    ("ABCDEF+Calibri-Light", 0, None, "Calibri Light"),     # a family of its own in Word
+    ("CalibriLight", 0, None, "Calibri Light"),
+    ("SegoeUI-Semibold", 0, None, "Segoe UI Semibold"),
+    ("Lato-Light", 0, 0.9, "Calibri"),
     ("TimesNewRomanPSMT", 4, None, "Times New Roman"),
     ("OpenSans-Regular", 4, 1.0, "Arial"),             # the serif flag is wrong
     ("Lato-Regular", 0, 0.9, "Calibri"),
@@ -222,6 +233,33 @@ def test_content_replaces_the_right_text_and_nothing_else():
     assert "Principal Architect" not in text
 
 
+_WITH_SKILLS = _RESUME + [
+    (50, 400, "Skills & Competencies", 14, "hebo"),
+    (50, 420, "Old skill about spreadsheets"),
+    (50, 436, "Old skill about typing"),
+]
+
+
+@pytest.mark.parametrize("copy", [
+    # The copy of the document's section inside the content's own skills ...
+    "Skills & Competencies\nOld skill about spreadsheets\nOld skill about typing\n",
+    # ... or as a section of its own.
+    "\nSkills & Competencies\nOld skill about spreadsheets\nOld skill about typing\n",
+])
+def test_old_skills_the_content_copies_are_not_kept(copy):
+    lines = _docx_lines(_render(_pdf([_WITH_SKILLS]), _TEXT + copy))
+    assert lines.count("Skills & Competencies") == 1
+    assert lines[lines.index("Skills & Competencies") + 1] == "Languages: Kotlin, Python"
+    assert not any("Old skill" in line for line in lines)
+
+
+def test_qualifications_are_the_skills_when_nothing_else_is():
+    resume = _RESUME + [(50, 400, "My Qualifications", 14, "hebo"), (50, 420, "Licensed old engineer")]
+    lines = _docx_lines(_render(_pdf([resume]), _TEXT))
+    assert lines[lines.index("My Qualifications") + 1] == "Languages: Kotlin, Python"
+    assert "Licensed old engineer" not in lines and "Skills" not in lines
+
+
 def test_jobs_are_matched_although_the_content_reorders_them():
     lines = _docx_lines(_render(_pdf([_RESUME]), _TEXT))
     position = {key: next(i for i, l in enumerate(lines) if key in l) for key in (
@@ -252,7 +290,7 @@ def test_missing_skills_section_is_added_like_the_other_sections():
 
 def test_new_bullets_copy_the_format_of_the_old_ones():
     document = _render(_pdf([_RESUME]), _TEXT)
-    bullets = [p for p in document.paragraphs if p.text.startswith("•")]
+    bullets = [p for p in document.paragraphs if p.text and p.text[0] in "•▪◦"]
     assert len(bullets) == 4
     assert len({(p.paragraph_format.left_indent, p.runs[-1].font.size) for p in bullets}) == 1
 
@@ -268,19 +306,19 @@ def test_every_tailored_line_reaches_the_document(number):
 
 # ── Fitting and writing ────────────────────────────────────────────────────
 
-def test_longer_text_is_tightened_to_keep_the_page_count():
-    lines = [(50, 60 + 24 * i, f"Sentence number {i} of a page with plenty of room between its lines.") for i in range(30)]
-    document = read_pdf(_pdf([lines]))
-    group = document.groups[0]
-    before = text_height(group.blocks)
-    flow = next(iter_flows(group.blocks))
-    flow.paragraphs += [type(p)(**vars(p)) for p in flow.paragraphs[1:6]]
-    top = flow.paragraphs[0].gap
-    fit_pages(document, [before])
-    flow = next(iter_flows(group.blocks))
-    assert text_height(group.blocks) < before + 5 * 24
-    assert flow.paragraphs[0].gap == top             # stays clear of the artwork above
-    assert flow.paragraphs[1].gap < 24 - flow.paragraphs[1].line_height + 0.1
+def test_longer_text_is_not_shrunk_to_keep_the_page_count():
+    long_text = _TEXT.replace(
+        "Backend engineer for payment platforms.",
+        " ".join(["Backend engineer for payment platforms, with a long record of shipping reliable services."] * 40),
+    )
+    short, long = (_render(_pdf([_RESUME]), text) for text in (_TEXT, long_text))
+    sizes = [{r.font.size for p in d.paragraphs for r in p.runs if r.text.strip()} for d in (short, long)]
+    assert sizes[0] == sizes[1]
+    spacing = [
+        sorted(p.paragraph_format.space_after for p in d.paragraphs if p.text.startswith("Technical University"))
+        for d in (short, long)
+    ]
+    assert spacing[0] == spacing[1]
 
 
 def test_output_is_flowing_text_not_positioned_lines():
@@ -313,7 +351,19 @@ def test_bullets_drawn_as_small_images_become_text():
 
     document = read_pdf(_pdf([[(50, 100, "EXPERIENCE", 14), (75, 200, "First item"), (75, 220, "Second item")]], draw))
     items = [p for p in _paragraphs(document) if p.text.endswith("item")]
-    assert [(p.bullet, p.bullet_style.color, p.art) for p in items] == [("•", "C80000", [])] * 2
+    assert [(p.bullet, p.bullet_style.color, p.art) for p in items] == [("▪", "C80000", [])] * 2
+
+
+def test_bullets_keep_the_size_shape_and_height_of_the_original():
+    def draw(page):
+        for y in (196.5, 216.5):          # 4pt dots centred 3.5pt above the baseline
+            page.draw_circle((62, y), 2, color=None, fill=(0, 0, 0))
+
+    document = read_pdf(_pdf([[(50, 100, "EXPERIENCE", 14), (75, 200, "First item"), (75, 220, "Second item")]], draw))
+    item = next(p for p in _paragraphs(document) if p.text == "First item")
+    assert item.bullet == "•" and item.bullet_style.font == "Arial"
+    assert item.bullet_style.size * 0.24 == pytest.approx(4, abs=0.3)
+    assert item.bullet_rise + 0.347 * item.bullet_style.size == pytest.approx(3.5, abs=0.3)
 
 
 def test_bullets_drawn_in_one_path_become_text():
@@ -385,17 +435,103 @@ def test_nested_columns_have_no_extra_paragraphs():
             assert p.find(f"{qn('w:pPr')}/{qn('w:spacing')}") is not None
 
 
-def test_tightening_keeps_text_clear_of_the_rule_under_a_heading():
-    def draw(page):
-        page.draw_line((50, 112), (300, 112), width=1)
+def test_letter_spacing_is_kept():
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((50, 100), "SPACED HEADING", fontsize=14)
+    page.insert_text((50, 130), "Plain text that follows the heading.", fontsize=10)
+    xref = page.get_contents()[0]
+    stream = doc.xref_stream(xref).replace(b"BT", b"BT 2 Tc", 1)
+    doc.update_stream(xref, stream)
+    heading, text = _paragraphs(read_pdf(doc.tobytes()))[:2]
+    assert heading.style.tracking == pytest.approx(2, abs=0.1)
+    assert text.style.tracking == 0
 
-    document = read_pdf(_pdf([[(50, 100, "EXPERIENCE", 14)] + [(50, 130 + 24 * i, f"Line {i}.") for i in range(26)]], draw))
-    group = document.groups[0]
-    flow = next(iter_flows(group.blocks))
-    before = text_height(group.blocks)
-    flow.paragraphs += [type(p)(**vars(p)) for p in flow.paragraphs[1:9]]
-    fit_pages(document, [before])
-    heading, first, second = next(iter_flows(group.blocks)).paragraphs[:3]
-    assert second.gap < flow.paragraphs[2].gap       # tightened
-    rule = heading.art[0]
-    assert heading.line_height + first.gap >= rule.y + rule.height - heading.top
+
+# ── Sidebars ───────────────────────────────────────────────────────────────
+
+_TWO_COLUMNS = [
+    (50, 50, "Jane Doe", 20),
+    (50, 100, "Experience", 14, "hebo"),
+    (50, 120, "Senior Engineer, Globex", 10, "hebo"),
+    (50, 136, "2020 - 2024"),
+    (50, 152, "·  Old bullet about invoices"),
+    (50, 168, "·  Old bullet about meetings"),
+    (50, 192, "Engineer, Initech", 10, "hebo"),
+    (50, 208, "2016 - 2020"),
+    (50, 224, "·  Old bullet about reports"),
+    (50, 240, "·  Old bullet about audits"),
+    (350, 107, "Skills", 14, "hebo"),
+    *[(350, 127 + 16 * i, f"Old skill number {i} of the list") for i in range(7)],
+]
+
+
+def _engine(pages: list[int], monkeypatch, fits: bool = True):
+    """A flow engine whose layouts have *pages* pages, one count per layout."""
+    from tailor.rendering.engines.flow import engine as module
+
+    def lay_out(self, docx):
+        doc = fitz.open()
+        for _ in range(pages.pop(0)):
+            doc.new_page()
+        return doc.tobytes()
+
+    monkeypatch.setattr(module.FlowEngine, "_lay_out", lay_out)
+    monkeypatch.setattr(module, "_on_one_page", lambda pdf, column: fits)
+    return module.FlowEngine()
+
+
+def _floating(docx: bytes) -> list:
+    return Document(io.BytesIO(docx)).element.body.findall(f".//{qn('w:tblpPr')}")
+
+
+def test_two_columns_stay_a_table_while_the_text_fits(monkeypatch):
+    engine = _engine([1], monkeypatch)
+    result = engine.render(engine.parse(_pdf([_TWO_COLUMNS]), "pdf"), translate_resume_text(_TEXT))
+    assert not _floating(result.docx) and result.pdf is not None
+
+
+def test_sidebar_floats_when_the_text_needs_another_page(monkeypatch):
+    engine = _engine([2, 2], monkeypatch)
+    result = engine.render(engine.parse(_pdf([_TWO_COLUMNS]), "pdf"), translate_resume_text(_TEXT))
+    [position] = _floating(result.docx)
+    assert position.get(qn("w:horzAnchor")) == "page" and position.get(qn("w:vertAnchor")) == "text"
+    body = Document(io.BytesIO(result.docx)).element.body
+    # The jobs are ordinary paragraphs of the page, so their headings can stay with their text.
+    jobs = [p for p in body.findall(qn("w:p")) if "Rebuilt the invoice pipeline" in "".join(t.text or "" for t in p.iter(qn("w:t")))]
+    assert jobs
+    tables = body.findall(qn("w:tbl"))
+    skills = "".join(t.text or "" for t in tables[0].iter(qn("w:t")))
+    assert "Languages: Kotlin, Python" in skills and "Rebuilt" not in skills
+
+
+def test_sidebar_longer_than_a_page_stays_a_table(monkeypatch):
+    engine = _engine([2], monkeypatch, fits=False)
+    result = engine.render(engine.parse(_pdf([_TWO_COLUMNS]), "pdf"), translate_resume_text(_TEXT))
+    assert not _floating(result.docx)
+
+
+def test_without_libreoffice_columns_stay_a_table():
+    engine = get_engine("flow")
+    result = engine.render(engine.parse(_pdf([_TWO_COLUMNS]), "pdf"), translate_resume_text(_TEXT))
+    assert not _floating(result.docx) and result.pdf is None
+
+
+def test_a_column_is_on_one_page_when_its_first_and_last_words_are():
+    from tailor.rendering.engines.flow.engine import _on_one_page
+    from tailor.rendering.engines.flow.model import Column, Flow, Paragraph, Run, Style
+
+    style = Style("Arial", 10, False, False, "000000")
+    column = Column(300, 500, [Flow([
+        Paragraph([Run(text, style)], 300, 500, 0, 0, 12) for text in ("Skills here", "Kotlin and Python", "the last words")
+    ], 300, 500)])
+    doc = fitz.open()
+    one = doc.new_page()
+    one.insert_text((50, 100), "Experience at Globex")
+    one.insert_text((320, 100), "Skills here Kotlin and Python")
+    one.insert_text((320, 120), "the last words")
+    assert _on_one_page(doc.tobytes(), column)
+    doc = fitz.open()
+    doc.new_page().insert_text((320, 100), "Skills here Kotlin and Python")
+    doc.new_page().insert_text((320, 100), "the last words")
+    assert not _on_one_page(doc.tobytes(), column)

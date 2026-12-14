@@ -88,6 +88,9 @@ class RenderResult:
     engine: str
     # Engine-specific state after rendering, for debug output only.
     debug_model: dict | None = None
+    # The PDF of ``docx``, when the engine had to lay it out anyway.  Callers
+    # use it instead of converting the DOCX again.
+    pdf: bytes | None = None
 
 
 # ── Engine ─────────────────────────────────────────────────────────────────

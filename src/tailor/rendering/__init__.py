@@ -3,7 +3,7 @@
     engine = get_engine()
     document = engine.parse(source_bytes, "pdf")
     result = engine.render(document, content)      # content: TailoredContent
-    pdf = docx_to_pdf_bytes(result.docx)
+    pdf = result.pdf or docx_to_pdf_bytes(result.docx)
 
 The library knows nothing about the LLM, the backend or the CLI.  Callers turn
 whatever the LLM returned into ``TailoredContent`` first

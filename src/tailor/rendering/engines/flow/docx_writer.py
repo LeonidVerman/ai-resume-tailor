@@ -44,9 +44,13 @@ class _Writer:
     def __init__(self, document: FlowDocument) -> None:
         self._ids = count(1)
         self._after_table = False
+        self._beside: tuple[float, float] | None = None     # main column next to a sidebar
         self.docx = Document()
         for p in list(self.docx.paragraphs):
             p._p.getparent().remove(p._p)
+        # No single line of a paragraph alone at the foot or head of a page.
+        defaults = self.docx.styles.element.find(qn("w:docDefaults")).find(qn("w:pPrDefault")).find(qn("w:pPr"))
+        defaults.insert(0, _element("w:widowControl"))
 
         first = document.groups[0]
         section = self.docx.sections[0]
@@ -97,7 +101,9 @@ class _Writer:
 
     def _write_blocks(self, container, blocks: list, left: float, right: float) -> None:
         for block in blocks:
-            if isinstance(block, Columns):
+            if isinstance(block, Columns) and block.sidebar is not None:
+                self._write_sidebar(container, block, left, right)
+            elif isinstance(block, Columns):
                 self._write_columns(container, block, left)
             else:
                 self._write_flow(container, block, left, right)
@@ -114,7 +120,24 @@ class _Writer:
             # LibreOffice define differently when there is space before it.
             self._write_paragraph(container.add_paragraph(), p, left, following.gap if following else 0.0)
 
-    def _write_columns(self, container, block: Columns, left: float) -> None:
+    def _write_sidebar(self, container, block: Columns, left: float, right: float) -> None:
+        """The sidebar floats at its place beside the first line of the other column."""
+        table = self._write_columns(container, Columns([block.columns[block.sidebar]]), left)
+        properties = table._tbl.tblPr
+        properties.remove(properties.find(qn("w:tblInd")))
+        x = block.columns[block.sidebar].x0
+        properties.insert(0, _element(
+            "w:tblpPr", leftFromText="0", rightFromText="0", topFromText="0", bottomFromText="0",
+            vertAnchor="text", horzAnchor="page", tblpX=_twips(x), tblpY="0",
+        ))
+        properties.insert(1, _element("w:tblOverlap", val="never"))
+        for i, column in enumerate(block.columns):
+            if i != block.sidebar:
+                self._beside = (column.x0, column.x1)
+                self._write_blocks(container, column.blocks, left, right)
+                self._beside = None
+
+    def _write_columns(self, container, block: Columns, left: float):
         columns = block.columns
         edges = [c.x0 for c in columns] + [columns[-1].x1 + _SLACK]
         for i, column in enumerate(columns[1:], start=1):      # text left of its cell is cut off
@@ -150,6 +173,7 @@ class _Writer:
         # Keeps following tables from being merged into this one.
         self._hairline(container.add_paragraph())
         self._after_table = True
+        return table
 
     def _hairline(self, paragraph, after: float = 0.0) -> None:
         self._set_spacing(paragraph, _HAIRLINE, after)
@@ -180,9 +204,13 @@ class _Writer:
             if not any(t.right for t in p.tabs):
                 indent["right"] = _twips(max(0.0, paragraph_right - p.wrap_x))
         elif p.align == "center":
-            offset = 2 * (p.center_x - (left + right) / 2)
-            indent["left" if offset > 0 else "right"] = _twips(abs(offset))
+            # Beside a sidebar the line must stay within its column, or it wraps below the sidebar.
+            x0, x1 = self._bounds(paragraph, left, right)
+            offset = 2 * (p.center_x - (x0 + x1) / 2)
+            indent["left"] = _twips(x0 - left + max(0.0, offset))
+            indent["right"] = _twips(right - x1 + max(0.0, -offset))
         else:
+            indent["left"] = _twips(self._bounds(paragraph, left, right)[0] - left)
             indent["right"] = _twips(max(0.0, right - p.wrap_x + 2))
         properties.append(_element("w:ind", **indent))
         properties.append(_element("w:jc", val=p.align))
@@ -195,10 +223,17 @@ class _Writer:
             self._anchor(paragraph, art, art.x - left, art.y - p.top, "paragraph", _ATTACHED_Z)
         if p.bullet:
             separator = "\t" if p.text_x > p.bullet_x else " "
-            self._add_run(paragraph, Run(p.bullet + separator, p.bullet_style or p.style))
+            self._add_run(paragraph, Run(p.bullet, p.bullet_style or p.style), rise=p.bullet_rise)
+            self._add_run(paragraph, Run(separator, p.style))
         for run in p.runs:
             if run.text:
                 self._add_run(paragraph, run)
+
+    def _bounds(self, paragraph, left: float, right: float) -> tuple[float, float]:
+        """Left and right edge of the column a paragraph of the page is in."""
+        if self._beside and paragraph._p.getparent().tag == qn("w:body"):
+            return self._beside
+        return left, right
 
     def _container_right(self, paragraph, left: float) -> float:
         """Right edge of the page text area or table cell holding *paragraph*."""
@@ -208,8 +243,10 @@ class _Writer:
         section = self.docx.sections[0]
         return (section.page_width - section.right_margin) / _EMU
 
-    def _add_run(self, paragraph, run: Run) -> None:
+    def _add_run(self, paragraph, run: Run, rise: float = 0.0) -> None:
         element = paragraph.add_run(run.text)
+        if round(2 * rise):
+            element._r.get_or_add_rPr().append(_element("w:position", val=str(round(2 * rise))))
         style: Style = run.style
         font = element.font
         font.name = style.font
@@ -218,6 +255,11 @@ class _Writer:
         font.size, font.bold, font.italic = Pt(style.size), style.bold, style.italic
         font.underline = style.underline
         font.color.rgb = RGBColor.from_string(style.color)
+        if round(20 * style.tracking):
+            element._r.rPr.insert_element_before(
+                _element("w:spacing", val=str(round(20 * style.tracking))),
+                "w:w", "w:kern", "w:position", "w:sz", "w:szCs", "w:highlight", "w:u", "w:effect",
+            )
         if style.link:
             link = OxmlElement("w:hyperlink")
             link.set(qn("r:id"), paragraph.part.relate_to(style.link, _REL_HYPERLINK, is_external=True))

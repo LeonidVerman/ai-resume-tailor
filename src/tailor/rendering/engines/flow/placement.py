@@ -35,20 +35,58 @@ _INTRO_MIN_WORDS = 9
 
 
 def place_content(document: FlowDocument, content: TailoredContent) -> None:
-    lines = {
-        kind: [line for block in content.blocks if block.semantic_type == kind for line in block.lines]
-        for kind in _EDITABLE
-    }
-    identity = [line.text for line in lines["experience"] if line.kind == "identity"]
-    # The content can keep a section of its own next to the one of this kind,
-    # such as "Skills and Abilities" beside "Technical Skills".
-    kept = {_letters(b.heading) for b in content.blocks if b.semantic_type not in _EDITABLE and b.lines}
+    identity = [
+        line.text for block in content.blocks if block.semantic_type == "experience"
+        for line in block.lines if line.kind == "identity"
+    ]
     for part in _copies(document, identity) or [document]:
         sections = _find_sections(part, identity)
-        for section in sections:
-            if _letters(section.heading.text) in kept:
-                section.kind = "other"
-        _place(part, lines, sections)
+        _place(part, _tailored_lines(content, sections), sections)
+
+
+def _tailored_lines(content: TailoredContent, sections: list["_Section"]) -> dict[str, list[ContentLine]]:
+    """Lines of each editable kind.
+
+    The LLM copies the rest of the document after its own sections.  Its copy
+    of a Skills section is old text, not new skills: a later block of the same
+    kind, or a line, that repeats a heading of the document starts such a copy.
+    """
+    headings = {_letters(s.heading.text) for s in sections}
+    skill_headings = {_letters(s.heading.text) for s in sections if s.kind == "skills"}
+    lines: dict[str, list[ContentLine]] = {kind: [] for kind in _EDITABLE}
+    for block in content.blocks:
+        kind = block.semantic_type
+        if kind not in _EDITABLE or (lines[kind] and _letters(block.heading) in headings):
+            continue
+        for i, line in enumerate(block.lines):
+            if (i or lines[kind]) and kind == "skills" and _letters(line.text) in skill_headings:
+                break
+            lines[kind].append(line)
+    return lines
+
+
+def sidebars(document: FlowDocument) -> list[tuple[Columns, int]]:
+    """Two columns side by side where one holds the jobs: (block, the other column).
+
+    The other column may hold the Experience heading, as a label beside the jobs.
+    A column of jobs with columns of its own is left out: a table cannot stand
+    beside the floating sidebar, so it would be pushed below it.
+    """
+    jobs = {id(p) for s in _find_sections(document, []) if s.kind == "experience" for p in s.body}
+    result = []
+    for group in document.groups:
+        for block in group.blocks:
+            if not isinstance(block, Columns) or len(block.columns) != 2:
+                continue
+            holds = [
+                any(id(p) in jobs for f in iter_flows(c.blocks) for p in f.paragraphs)
+                for c in block.columns
+            ]
+            if holds.count(True) == 1 and not any(
+                isinstance(b, Columns) for b in block.columns[holds.index(True)].blocks
+            ):
+                result.append((block, holds.index(False)))
+    return result
 
 
 def _copies(document: FlowDocument, identity: list[str]) -> list[FlowDocument]:
@@ -190,11 +228,11 @@ def _find_sections(document: FlowDocument, identity: list[str]) -> list[_Section
                 sections.append(current)
             elif current:
                 current.body.append(p)
-    if sum(s.kind == "skills" for s in sections) > 1:
-        # "Qualifications" are only the skills when nothing else is.
-        for s in sections:
-            if s.kind == "skills" and "qualification" in s.heading.text.lower():
-                s.kind = "other"
+    # "Qualifications" are the skills when nothing else is.
+    qualifications = [s for s in sections if "qualification" in s.heading.text.lower()]
+    others = [s for s in sections if s.kind == "skills" and s not in qualifications]
+    for s in qualifications:
+        s.kind = "other" if others else "skills"
     _adopt_bodies_beside_headings(document, sections)
     for section in sections:
         section.heading.keep_next = any(p is section.heading for p in section.flow.paragraphs)

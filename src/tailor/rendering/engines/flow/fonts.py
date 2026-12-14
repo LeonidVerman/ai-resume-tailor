@@ -10,7 +10,8 @@ _KNOWN = (
     "Calibri Light", "Cambria", "Candara", "Century Gothic", "Comic Sans MS", "Consolas",
     "Constantia", "Corbel", "Courier New", "Franklin Gothic", "Garamond", "Georgia", "Impact",
     "Lucida Console", "Lucida Sans", "Microsoft Sans Serif", "Palatino Linotype", "Segoe UI",
-    "Segoe UI Semibold", "Segoe UI Symbol", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana",
+    "Segoe UI Light", "Segoe UI Semibold", "Segoe UI Symbol", "Tahoma", "Times New Roman", "Trebuchet MS",
+    "Verdana",
 )
 _BY_KEY = {name.replace(" ", "").lower(): name for name in _KNOWN}
 _ALIASES = {
@@ -24,6 +25,7 @@ _WEIGHTS = re.compile(
     r"(thin|extralight|light|regular|medium|demibold|semibold|extrabold|bold|black|heavy|book|roman|"
     r"italic|oblique)+$"
 )
+_OWN_FAMILY_WEIGHT = re.compile(r"(light|semibold)")
 _MONO_FLAG = 8
 # The serif flag of embedded fonts is unreliable, so serif fonts are recognised by name.
 _SERIF_NAME = re.compile(
@@ -41,8 +43,12 @@ def font_family(pdf_name: str, flags: int, width_ratio: float | None = None) -> 
     by a common family of the same kind.  *width_ratio* is the width of the
     text relative to Helvetica; it picks the substitute that wraps alike.
     """
-    base = re.split(r"[-,]", _SUBSET.sub("", pdf_name or ""), maxsplit=1)[0]
+    base, _, variant = (re.split(r"([-,])", _SUBSET.sub("", pdf_name or ""), maxsplit=1) + ["", ""])[:3]
     key = re.sub(r"(ps)?mt$", "", base.replace(" ", "").lower())
+    # Some weights are families of their own in Word: Calibri-Light is "Calibri Light".
+    weight = _OWN_FAMILY_WEIGHT.match(variant.replace(" ", "").lower())
+    if weight and (name := _BY_KEY.get(key + weight.group(1))):
+        return name
     for candidate in (key, _WEIGHTS.sub("", key)):
         name = _ALIASES.get(candidate) or _BY_KEY.get(candidate) or _BY_KEY.get(candidate + "ms")
         if name:

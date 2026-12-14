@@ -18,6 +18,7 @@ class Style:
     color: str            # RRGGBB
     underline: bool = False
     link: str = ""
+    tracking: float = 0.0     # extra space after each letter
 
 
 @dataclass
@@ -58,6 +59,7 @@ class Paragraph:
     bullet: str = ""
     bullet_x: float = 0.0
     bullet_style: Style | None = None
+    bullet_rise: float = 0.0      # the bullet is raised this much above the baseline
     tabs: list[TabStop] = field(default_factory=list)
     keep_next: bool = False       # stay on the page of the next paragraph
     page: int = 0                 # source page
@@ -101,6 +103,9 @@ class Column:
 @dataclass
 class Columns:
     columns: list[Column]
+    # A column written as a table floating beside the others, which then flow
+    # as ordinary text: page breaks keep headings with what follows them.
+    sidebar: int | None = None
 
 
 @dataclass
@@ -113,6 +118,7 @@ class PageGroup:
     repeated: list[Art]           # page-high artwork, on every page
     fixed: list[Flow] = field(default_factory=list)   # text on a band at the foot of the page
     header_bottom: float = 0.0    # lower edge of the artwork behind the header
+    foot_room: float = 0.0        # space at the foot of the page that text must leave free
 
 
 @dataclass
