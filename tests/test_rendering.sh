@@ -10,6 +10,10 @@
 #   tests/test_rendering.sh 1             # render + grade + compare sample with numeric prefix 1
 #   tests/test_rendering.sh 1-Leonid      # render + grade + compare sample matching filename fragment
 #   tests/test_rendering.sh 2 3 4 14 25   # render + grade + compare specific samples
+#   tests/test_rendering.sh --engine flow # use the new PDF engine (default: legacy)
+#
+# Output: tmp/artefacts/rendering/ for the legacy engine, tmp/artefacts/engines/<NAME>/rendering/
+# for others, so the results of two engines never overwrite each other.
 #
 # Flags --docx-only, --pdf-only, --no-render suppress the cross-pipeline comparison.
 

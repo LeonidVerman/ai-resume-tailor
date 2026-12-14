@@ -40,6 +40,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from typing import Iterable
 
 # Common short words that appear in any resume regardless of content
 _STOPWORDS: frozenset[str] = frozenset({
@@ -590,6 +591,8 @@ def check_content_injection(
 # Sections the LLM never rewrites, as typed by the template parser.  Sections
 # typed "other" are left out: they can hold a summary or skills under an
 # unusual heading, which the LLM does rewrite.
+_SKILLS_HEADING_RE = re.compile(r"\bskills?\b|competenc|proficienc|\babilities\b|expertise", re.IGNORECASE)
+
 _TEMPLATE_VERBATIM_TYPES: frozenset[str] = frozenset({
     "education", "certifications", "languages", "websites", "contact",
 })
@@ -700,19 +703,26 @@ def _collapse_letter_spacing(line: str) -> str:
     return " ".join(re.sub(r"\s", "", part) for part in re.split(r"\s{2,}", stripped))
 
 
-def expected_llm_lines(llm_text: str) -> list[ExpectedLine]:
+def expected_llm_lines(llm_text: str, template_headings: Iterable[str] = ()) -> list[ExpectedLine]:
     """Lines of the LLM output that must reach the document."""
-    return _split_llm_lines(llm_text)[0]
+    return _split_llm_lines(llm_text, template_headings)[0]
 
 
-def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[list[str]]]:
+def _split_llm_lines(
+    llm_text: str, template_headings: Iterable[str] = (),
+) -> tuple[list[ExpectedLine], list[list[str]]]:
     """Return (lines that must reach the document, identity lines per role).
 
     Only Summary, Experience and Skills are rewritten.  Inside Experience, role
     titles, companies and dates come from the template; bullets, role intros
     and labelled lines ("Tech Stack: ...") come from the LLM.  Section headings
     always come from the template.
+
+    The LLM copies the rest of the template after its own sections.  A later
+    section of a kind it already wrote, or a skills line, that repeats one of
+    *template_headings* starts such a copy: old text, not tailored text.
     """
+    headings = {_letters(h) for h in template_headings}
     from tailor.compiler.text_parser import parse_llm_output
 
     lines = [_collapse_letter_spacing(line) for line in llm_text.splitlines()]
@@ -722,9 +732,13 @@ def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[list[str]]
 
     expected: list[ExpectedLine] = []
     roles: list[list[str]] = []
+    written: set[str] = set()
     for section in parse_llm_output("\n".join(lines)):
         if section.semantic_type not in ("summary", "experience", "skills"):
             continue
+        if section.semantic_type in written and _letters(section.heading) in headings:
+            continue
+        written.add(section.semantic_type)
         # (text, starts a new role) in document order
         content = [(text, False) for text in section.body_lines]
         for role in section.roles:
@@ -732,6 +746,8 @@ def _split_llm_lines(llm_text: str) -> tuple[list[ExpectedLine], list[list[str]]
             content += [(text, False) for text in role.meta_lines + role.bullets]
         in_identity = False
         for text, is_header in content:
+            if section.semantic_type == "skills" and _letters(text) in headings:
+                break
             if len(_squash(text)) < 4:
                 continue
             if section.semantic_type != "experience":
@@ -798,6 +814,22 @@ def _template_role_lines(
     """
     llm_words = [_word_set(line) for line in llm_identity]
     llm_years = [set(_YEAR_RE.findall(line)) for line in llm_identity]
+
+    def matches(line: str) -> tuple[bool, bool]:
+        """(same words, same years) as a title, company or date line of the LLM."""
+        words, years = _word_set(line), set(_YEAR_RE.findall(line))
+        return (
+            bool(words) and any(len(words & w) / len(words) >= 0.75 for w in llm_words),
+            bool(years) and any(years <= y for y in llm_years),
+        )
+
+    def is_role_text(line: tuple[str, bool] | None) -> bool:
+        """A bullet or prose of a role, not one of its title, company or date lines."""
+        if line is None:
+            return False
+        text, is_bullet = line
+        return is_bullet or (len(text.split()) >= _PROSE_MIN_WORDS and not any(matches(text)))
+
     identity: list[str] = []
     adjuncts: list[str] = []
     paragraphs = _docx_paragraphs(template_docx_path)
@@ -805,13 +837,18 @@ def _template_role_lines(
     for i, (text, is_bullet) in enumerate(paragraphs):
         if _PLACEHOLDER_RE.search(text):
             continue
-        for line in filter(None, map(str.strip, text.split("\n"))):
+        lines = [line for line in map(str.strip, text.split("\n")) if line]
+        for j, line in enumerate(lines):
             if is_bullet or len(line.split()) > _IDENTITY_MAX_WORDS or len(_squash(line)) < 4:
                 continue
-            words, years = _word_set(line), set(_YEAR_RE.findall(line))
-            if (words and any(len(words & w) / len(words) >= 0.75 for w in llm_words)) or (
-                years and any(years <= y for y in llm_years)
-            ):
+            same_words, same_years = matches(line)
+            # A dated line between a role's bullets or prose is a sub-heading of
+            # the old text, which the LLM rewrites, not the role's dates.
+            above = (lines[j - 1], False) if j else _paragraph(paragraphs, i - 1)
+            below = (lines[j + 1], False) if j + 1 < len(lines) else _paragraph(paragraphs, i + 1)
+            if same_years and not same_words and is_role_text(above) and is_role_text(below):
+                continue
+            if same_words or same_years:
                 identity.append(line)
                 last_identity = i
         if last_identity is None or is_bullet or last_identity == i:
@@ -826,6 +863,13 @@ def _template_role_lines(
         if is_intro or _HIGHLIGHTS_LINE_RE.match(text) or (_TECH_LINE_RE.match(text) and paragraphs[i - 1][1]):
             adjuncts.append(" ".join(text.split()))
     return list(dict.fromkeys(identity)), list(dict.fromkeys(adjuncts))
+
+
+def _paragraph(paragraphs: list[tuple[str, bool]], i: int) -> tuple[str, bool] | None:
+    """The line of paragraph *i* next to the paragraph before or after it."""
+    if not 0 <= i < len(paragraphs):
+        return None
+    return paragraphs[i]
 
 
 def _all_docx_text(docx_path: str) -> str:
@@ -844,14 +888,45 @@ def _pdf_text(pdf_path: str) -> str:
         return " ".join(page.get_text() for page in doc)
 
 
-def _template_verbatim_lines(template_docx_path: str) -> list[str]:
-    """Lines of the template that must survive unchanged."""
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z]", "", (text or "").lower())
+
+
+def _is_skills_heading(text: str) -> bool:
+    """A short line that names a skills section, such as "Skills & Competencies"."""
+    words = text.split()
+    return 0 < len(words) <= 8 and not text.rstrip().endswith((".", ",", ":")) and bool(
+        _SKILLS_HEADING_RE.search(text)
+    )
+
+
+def _template_sections(template_docx_path: str) -> list[tuple[str, str, list[str]]]:
+    """(type, heading, body lines) of the template's sections.
+
+    The parser misses some headings and files their text under the section
+    above, or types a skills section as "other"; a skills heading found by its
+    words starts a skills section of its own.
+    """
     from tailor.compiler.docx_parser import parse_docx
 
-    lines: list[str] = []
+    result: list[tuple[str, str, list[str]]] = []
     for section in parse_docx(template_docx_path).sections:
-        if section.semantic_type in _TEMPLATE_VERBATIM_TYPES:
-            lines += [p.text.strip() for p in section.body_paras]
+        kind = "skills" if _is_skills_heading(section.title or "") else section.semantic_type
+        result.append((kind, section.title or "", []))
+        for p in section.body_paras:
+            if _is_skills_heading(p.text):
+                result.append(("skills", p.text.strip(), []))
+            else:
+                result[-1][2].append(p.text)
+    return result
+
+
+def _template_verbatim_lines(template_docx_path: str) -> list[str]:
+    """Lines of the template that must survive unchanged."""
+    lines: list[str] = []
+    for kind, _, body in _template_sections(template_docx_path):
+        if kind in _TEMPLATE_VERBATIM_TYPES:
+            lines += [line.strip() for line in body]
     lines += sorted(set(_EMAIL_RE.findall(_all_docx_text(template_docx_path))))
     return [line for line in dict.fromkeys(lines) if len(_squash(line)) >= 8]
 
@@ -906,11 +981,14 @@ def _rewritten_template_lines(template_docx_path: str) -> list[str]:
 
     lines: list[str] = []
     for section in parse_docx(template_docx_path).sections:
-        if section.semantic_type in ("summary", "experience", "skills"):
+        if section.semantic_type in ("summary", "experience"):
             lines += [p.text for p in section.body_paras]
             lines += [p.text for role in section.roles for p in role.bullets]
+    # Skills are often short items, so shorter lines count there.
+    skills = [line for kind, _, body in _template_sections(template_docx_path) if kind == "skills" for line in body]
     return list(dict.fromkeys(
-        " ".join(line.split()) for line in lines if len(line.split()) >= 6
+        " ".join(line.split()) for line in lines + skills
+        if len(line.split()) >= 6 or (line in skills and len(line.split()) >= 3)
     ))
 
 
@@ -941,7 +1019,8 @@ def check_injected_lines(
             for o in outputs
         )
 
-    expected, llm_roles = _split_llm_lines(llm_text)
+    sections = _template_sections(template_docx_path)
+    expected, llm_roles = _split_llm_lines(llm_text, [heading for _, heading, _ in sections])
     llm_identity = [line for role in llm_roles for line in role]
     identity, adjuncts = _template_role_lines(template_docx_path, llm_identity)
     verbatim = _template_verbatim_lines(template_docx_path)
@@ -976,12 +1055,20 @@ def check_injected_lines(
 
     # Replaced text must be gone.  Text the LLM kept, or that must stay by one
     # of the rules above, is not a leftover.
+    # Old text the LLM repeats is not a leftover, except old skills: the LLM
+    # copies the rest of the template, and Skills are always rewritten.
     llm_squashed = _squash(llm_text)
+    tailored_squashed = _squash("\n".join([e.text for e in expected] + llm_identity))
+    old_skills = {
+        " ".join(line.split()) for kind, _, body in sections if kind == "skills" for line in body
+    }
+    new_skills = any(e.section == "skills" for e in expected)
     kept = {_squash(line) for line in identity + adjuncts + verbatim}
     leftover = [
         line for line in _rewritten_template_lines(template_docx_path)
         if _squash(line) not in kept
-        and _line_coverage(line, llm_squashed) < 0.5
+        and (new_skills or line not in old_skills)      # without new skills the old ones stay
+        and _line_coverage(line, tailored_squashed if line in old_skills else llm_squashed) < 0.5
         and min(_line_coverage(line, o) for o in outputs) >= 0.9
     ]
     placement_checked, misplaced = _misplaced_lines(expected, llm_roles, identity, outputs[0])

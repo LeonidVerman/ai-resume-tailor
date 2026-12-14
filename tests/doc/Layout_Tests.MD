@@ -454,6 +454,17 @@ samples whose stamp matches:
 engine uses `tmp/artefacts/`, others `tmp/artefacts/engines/<NAME>/`. Samples are rendered through
 `tailor.rendering`, exactly like in the webapp.
 
+Engines: `legacy` (DOCX and PDF sources, used in production) and `flow` (PDF sources only, see
+`src/tailor/rendering/engines/flow/`). To compare them, score both only by their final documents:
+
+```
+python tests/rendering/render_samples.py --pdf-only && python tests/grade_layout.py --no-render --pdf-only --neutral
+python tests/rendering/render_samples.py --engine flow && python tests/grade_layout.py --no-render --engine flow
+```
+
+`--neutral` leaves out the checks that read the output through the legacy parser; it is always on for
+other engines.
+
 ### compare_pipelines
 
 `test_rendering` ends with `tests/rendering/compare_pipelines.py`, which compares the text of the

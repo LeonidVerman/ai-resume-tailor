@@ -17,9 +17,26 @@ class ContentRole:
     bullets: list[str] = field(default_factory=list)
 
 
+# text      any line outside Experience
+# identity  job title, company or dates: the document's own text is kept
+# bullet    one thing done in the job
+# intro     prose about the job
+# labelled  "Tech Stack: ..." and similar
+LineKind = Literal["text", "identity", "bullet", "intro", "labelled"]
+
+
+@dataclass
+class ContentLine:
+    kind: LineKind
+    text: str
+
+
 @dataclass
 class ContentSection:
-    """One resume section.  Experience sections use ``roles``, others ``body_lines``."""
+    """One resume section as the legacy engine works on it.
+
+    Experience sections use ``roles``, others ``body_lines``.
+    """
     heading: str
     semantic_type: str
     body_lines: list[str] = field(default_factory=list)
@@ -27,8 +44,19 @@ class ContentSection:
 
 
 @dataclass
+class ContentBlock:
+    """One resume section as a list of lines whose kind is known."""
+    heading: str
+    semantic_type: str
+    lines: list[ContentLine] = field(default_factory=list)
+
+
+@dataclass
 class TailoredContent:
     """New text for a resume, independent of any document or engine.
+
+    ``blocks`` and ``sections`` hold the same text.  New engines use ``blocks``;
+    ``sections`` is the form the legacy engine was built on.
 
     ``source_text`` is the free text the sections were translated from.  The
     legacy engine needs it for DOCX templates in which it finds no experience
@@ -36,6 +64,7 @@ class TailoredContent:
     """
     sections: list[ContentSection]
     source_text: str = ""
+    blocks: list[ContentBlock] = field(default_factory=list)
 
 
 # ── Documents ──────────────────────────────────────────────────────────────
@@ -59,12 +88,16 @@ class RenderResult:
     engine: str
     # Engine-specific state after rendering, for debug output only.
     debug_model: dict | None = None
+    # The PDF of ``docx``, when the engine had to lay it out anyway.  Callers
+    # use it instead of converting the DOCX again.
+    pdf: bytes | None = None
 
 
 # ── Engine ─────────────────────────────────────────────────────────────────
 
 class RenderingEngine(Protocol):
     name: str
+    source_kinds: tuple[SourceKind, ...]
 
     def parse(self, source: bytes, source_kind: SourceKind) -> ParsedDocument:
         """Prepare a source document for rendering."""
